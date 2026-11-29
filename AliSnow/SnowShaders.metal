@@ -70,8 +70,18 @@ static inline float2 toNDC(float2 pixelPos, float2 viewportSize) {
 }
 
 static inline float crispStep(float edge, float value) {
-    float aa = max(fwidth(value), 0.001);
-    return 1.0 - smoothstep(edge - aa, edge + aa, value);
+    // Analytic 1-pixel screen-space AA ramp (no multi-pixel blur)
+    float aa = max(fwidth(value), 0.0005);
+    return clamp((edge - value) / aa + 0.5, 0.0, 1.0);
+}
+
+static inline float3 srgbToLinear(float3 srgb) {
+    return pow(max(srgb, float3(0.0)), float3(2.2));
+}
+
+static inline float4 linearPremul(float3 srgbColor, float alpha) {
+    float a = clamp(alpha, 0.0, 1.0);
+    return float4(srgbToLinear(srgbColor) * a, a);
 }
 
 static inline float computeReadingFocusFade(
@@ -464,10 +474,14 @@ vertex ParticleVertexOut particleVertex(
         halfExtent = float2(clampedHalfW, streakLen * 0.5);
         angle = atan2(p.velocity.x, -p.velocity.y);
     } else if (mode == MODE_BLIZZARD) {
-        // Subtle velocity stretch reduces temporal strobing at high blizzard speeds
+        // Energy-conserving velocity stretch eliminates temporal strobing at high blizzard speeds
         float speed = length(p.velocity);
-        float stretch = clamp(1.0 + speed / (650.0 * s), 1.0, 1.85);
-        halfExtent = float2(max(pxSize * 0.95, 1.25), max(pxSize * 0.95 * stretch, 1.25));
+        float baseR = max(pxSize * 0.92, 1.25);
+        float frameStep = speed * clamp(u.deltaTime, 1.0 / 120.0, 1.0 / 30.0);
+        float stretchAdd = min(frameStep * 0.42, baseR * 2.1);
+        float stretchedHalfY = baseR + stretchAdd;
+        widthCoverage = clamp(baseR / stretchedHalfY, 0.48, 1.0);
+        halfExtent = float2(baseR, stretchedHalfY);
         angle = atan2(p.velocity.x, -p.velocity.y);
     } else if (mode == MODE_SAKURA) {
         float flip = 0.42 + 0.58 * abs(cos(u.time * 2.1 + p.phase));
@@ -521,14 +535,13 @@ fragment float4 particleFragment(
     if (in.splashTimer > 0.0) {
         float ringRadius = (1.0 - in.splashTimer) * 0.78 + 0.10;
         float ringDist = abs(r - ringRadius);
-        float ringAA = max(fwidth(ringDist), 0.02);
-        float ring = 1.0 - smoothstep(0.10 - ringAA, 0.10 + ringAA, ringDist);
-        float dotCore = crispStep(0.28, r) * in.splashTimer;
+        float ring = crispStep(0.10, ringDist);
+        float dotCore = crispStep(0.26, r) * in.splashTimer;
         float shape = max(ring * 0.85, dotCore);
         if (shape < 0.01) discard_fragment();
         float3 col = applyComfortColor(float3(0.76, 0.90, 1.0), u.eyeComfort, u.contrastSoftness);
         float a = shape * in.splashTimer * 0.66 * combinedFade;
-        return float4(col * a, a);
+        return linearPremul(col, a);
     }
 
     // 1. Snow & Blizzard — crisp 1px edge disc with subtle foreground crystal facet (no muddy halo)
@@ -540,18 +553,16 @@ fragment float4 particleFragment(
         float3 baseCol = mix(float3(0.84, 0.92, 0.99), float3(0.98, 0.99, 1.0), in.depth);
         float3 col = mix(baseCol, float3(1.0), starMask * 0.18);
         col = applyComfortColor(col, u.eyeComfort, u.contrastSoftness);
-        // Slightly lower blizzard per-flake alpha to avoid visual clutter / temporal shimmer
-        float blizzardSoft = (in.mode == MODE_BLIZZARD) ? 0.84 : 1.0;
+        float blizzardSoft = (in.mode == MODE_BLIZZARD) ? (0.86 * in.widthCoverage) : 1.0;
         float a = disc * in.alpha * blizzardSoft * combinedFade;
-        return float4(col * a, a);
+        return linearPremul(col, a);
     }
 
-    // 2. Rain & Storm streaks — crisp fwidth anti-aliased edge, subpixel-safe coverage
+    // 2. Rain & Storm streaks — crisp 1px analytic AA edge, subpixel-safe coverage
     if (in.mode == MODE_RAIN || in.mode == MODE_STORM) {
         float xMask = crispStep(0.76, abs(uv.x));
-        float yAA = max(fwidth(uv.y), 0.02);
-        float yTop = smoothstep(-0.92, 0.65, uv.y);
-        float yBot = 1.0 - smoothstep(0.86 - yAA, 0.86 + yAA, uv.y);
+        float yTop = smoothstep(-0.92, 0.62, uv.y);
+        float yBot = crispStep(0.86, uv.y);
         float shape = xMask * yTop * yBot;
         if (shape < 0.01) discard_fragment();
         float3 baseCol = (in.mode == MODE_STORM)
@@ -559,7 +570,7 @@ fragment float4 particleFragment(
             : mix(float3(0.66, 0.82, 0.98), float3(0.91, 0.96, 1.0), in.depth);
         float3 col = applyComfortColor(baseCol, u.eyeComfort, u.contrastSoftness);
         float a = shape * mix(0.28, 0.68, in.depth) * in.widthCoverage * combinedFade;
-        return float4(col * a, a);
+        return linearPremul(col, a);
     }
 
     // 3. Sakura Cherry Blossom Petals — crisp 1px edge silhouette
@@ -576,10 +587,10 @@ fragment float4 particleFragment(
         float3 col = mix(deepBlush, palePink, clamp(in.colorVariant * 0.52 + innerShade * 0.48, 0.0, 1.0));
         col = applyComfortColor(col, u.eyeComfort, u.contrastSoftness);
         float a = edge * mix(0.58, 0.90, in.depth) * combinedFade;
-        return float4(col * a, a);
+        return linearPremul(col, a);
     }
 
-    // 4. Autumn Leaves — crisp 1px edge with subtle central vein
+    // 4. Autumn Leaves — crisp 1px edge with crisp central vein
     if (in.mode == MODE_AUTUMN) {
         float2 p = uv;
         float widthProfile = max(0.05, 1.0 - p.y * p.y);
@@ -589,8 +600,7 @@ fragment float4 particleFragment(
         float edge = crispStep(0.88, dist);
         if (edge < 0.005) discard_fragment();
 
-        float veinAA = max(fwidth(p.x), 0.015);
-        float vein = 1.0 - smoothstep(0.03 - veinAA, 0.03 + veinAA, abs(p.x));
+        float vein = crispStep(0.035, abs(p.x));
 
         float3 gold = float3(0.96, 0.74, 0.24);
         float3 amber = float3(0.92, 0.46, 0.16);
@@ -602,22 +612,22 @@ fragment float4 particleFragment(
         col = applyComfortColor(col, u.eyeComfort, u.contrastSoftness);
 
         float a = edge * mix(0.62, 0.92, in.depth) * combinedFade;
-        return float4(col * a, a);
+        return linearPremul(col, a);
     }
 
-    // 5. Fireflies — crisp bright core with clean tight aura (no muddy fog)
-    float pulse = 0.52 + 0.48 * sin(in.flutterPhase);
-    float core = crispStep(0.32, r);
-    float innerHalo = exp(-r * r * 6.5) * 0.48 * crispStep(0.95, r);
-    float shape = clamp(core + innerHalo, 0.0, 1.0) * pulse;
+    // 5. Fireflies — crisp bright core with clean tight luminous rim (zero muddy fog)
+    float pulse = 0.55 + 0.45 * sin(in.flutterPhase);
+    float core = crispStep(0.36, r);
+    float tightAura = crispStep(0.74, r) * 0.34;
+    float shape = clamp(max(core, tightAura), 0.0, 1.0) * pulse;
     if (shape < 0.01) discard_fragment();
     float3 warmGold = float3(0.98, 0.88, 0.44);
     float3 softMint = float3(0.66, 0.94, 0.58);
     float3 col = mix(warmGold, softMint, smoothstep(0.68, 1.0, in.colorVariant));
-    col = mix(col, float3(1.0, 0.99, 0.92), core * 0.55);
+    col = mix(col, float3(1.0, 0.99, 0.92), core * 0.65);
     col = applyComfortColor(col, u.eyeComfort, u.contrastSoftness);
-    float a = clamp(shape * mix(0.45, 0.90, in.depth) * combinedFade, 0.0, 1.0);
-    return float4(col * a, a);
+    float a = clamp(shape * mix(0.45, 0.88, in.depth) * combinedFade, 0.0, 1.0);
+    return linearPremul(col, a);
 }
 
 // MARK: - Render Pass 2: Bottom Screen Drifts / Petal Carpet / Rain Mist
@@ -682,16 +692,18 @@ fragment float4 bottomDriftFragment(
         float3 col = mix(shadowSnow, brightSnow, clamp(topRim * 0.7 + 0.3, 0.0, 1.0));
         col = applyComfortColor(col, u.eyeComfort, u.contrastSoftness);
         float a = mask * 0.86 * smoothstep(0.0, 0.08, h) * comfortAlpha;
-        return float4(col * a, a);
+        return linearPremul(col, a);
     }
 
     if (mode == MODE_RAIN || mode == MODE_STORM) {
-        float mist = exp(-in.uv.y * 5.8) * h * 0.34;
-        float shimmer = 0.88 + 0.12 * sin(in.uv.x * 84.0 + u.time * 4.5);
-        float3 col = applyComfortColor(float3(0.72, 0.86, 1.0), u.eyeComfort, u.contrastSoftness);
-        float a = clamp(mist * shimmer * comfortAlpha, 0.0, 0.32);
-        if (a < 0.005) discard_fragment();
-        return float4(col * a, a);
+        // Crisp specular water-line sheen along bottom edge (no blurry fog)
+        float waterHeight = clamp(h * 0.085, 0.015, 0.085);
+        float waterMask = crispStep(waterHeight, in.uv.y);
+        if (waterMask < 0.005) discard_fragment();
+        float ripple = 0.78 + 0.22 * sin(in.uv.x * 110.0 + u.time * 5.2);
+        float3 col = applyComfortColor(float3(0.74, 0.88, 1.0), u.eyeComfort, u.contrastSoftness);
+        float a = clamp(waterMask * h * ripple * 0.42 * comfortAlpha, 0.0, 0.36);
+        return linearPremul(col, a);
     }
 
     // Sakura petals or Autumn leaves carpet (crisp top edge)
@@ -706,7 +718,7 @@ fragment float4 bottomDriftFragment(
         : mix(float3(0.86, 0.36, 0.16), float3(0.98, 0.74, 0.24), dapple);
     col = applyComfortColor(col, u.eyeComfort, u.contrastSoftness);
     float a = mask * 0.78 * smoothstep(0.0, 0.06, h) * comfortAlpha;
-    return float4(col * a, a);
+    return linearPremul(col, a);
 }
 
 // MARK: - Render Pass 3: Obstacle Caps (Finder Folders & Window Tops)
@@ -787,7 +799,7 @@ fragment float4 obstacleCapFragment(
 
     col = applyComfortColor(col, u.eyeComfort, u.contrastSoftness);
     float a = mask * bottomEdge * baseAlpha * smoothstep(0.02, 0.15, in.fullness) * comfortAlpha;
-    return float4(col * a, a);
+    return linearPremul(col, a);
 }
 
 // MARK: - Render Pass 4: Atmospheric Storm Lightning Glow
@@ -821,6 +833,6 @@ fragment float4 atmosphereFragment(
     float glow = mix(vignette, topSky, 0.55) * u.lightningFlash * comfortFlashScale;
 
     float3 col = applyComfortColor(float3(0.82, 0.88, 1.0), u.eyeComfort, u.contrastSoftness);
-    float a = clamp(glow * 0.26, 0.0, 0.26);
-    return float4(col * a, a);
+    float a = clamp(glow * 0.24, 0.0, 0.24);
+    return linearPremul(col, a);
 }

@@ -383,6 +383,14 @@ final class SnowRenderer: NSObject, MTKViewDelegate {
         }
     }
 
+    nonisolated static func nativePixelSize(boundsSize: CGSize, backingScale: CGFloat) -> CGSize {
+        let safeScale = max(backingScale, 1.0)
+        return CGSize(
+            width: max(1, round(boundsSize.width * safeScale)),
+            height: max(1, round(boundsSize.height * safeScale))
+        )
+    }
+
     func syncNativeDrawableSize(for screen: NSScreen? = nil) {
         guard let view = mtkView else { return }
         let targetScale = screen?.backingScaleFactor
@@ -394,10 +402,8 @@ final class SnowRenderer: NSObject, MTKViewDelegate {
 
         let boundsSize = view.bounds.size
         guard boundsSize.width > 1, boundsSize.height > 1 else { return }
-        let nativeSize = CGSize(
-            width: round(boundsSize.width * targetScale),
-            height: round(boundsSize.height * targetScale)
-        )
+        let backingSize = view.window != nil ? view.convertToBacking(boundsSize) : Self.nativePixelSize(boundsSize: boundsSize, backingScale: targetScale)
+        let nativeSize = CGSize(width: max(1, round(backingSize.width)), height: max(1, round(backingSize.height)))
         if view.drawableSize != nativeSize {
             view.drawableSize = nativeSize
             mtkView(view, drawableSizeWillChange: nativeSize)
