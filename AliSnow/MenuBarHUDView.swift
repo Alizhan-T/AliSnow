@@ -228,6 +228,21 @@ struct MenuBarHUDView: View {
                     .tint(settings.weatherMode.accentColor)
                     .controlSize(.small)
             }
+
+            VStack(alignment: .leading, spacing: 4) {
+                HStack {
+                    Label("Eye Comfort", systemImage: "eye")
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Text("\(Int(settings.eyeComfort * 100))%")
+                        .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                        .foregroundStyle(.primary)
+                }
+                Slider(value: $settings.eyeComfort, in: 0.0...1.0)
+                    .tint(settings.weatherMode.accentColor)
+                    .controlSize(.small)
+            }
         }
         .padding(10)
         .background(
@@ -253,6 +268,12 @@ struct MenuBarHUDView: View {
                 title: (settings.weatherMode == .rain || settings.weatherMode == .storm) ? "Umbrella" : "Cursor",
                 symbol: (settings.weatherMode == .rain || settings.weatherMode == .storm) ? "umbrella.fill" : "cursorarrow.motionlines",
                 isOn: $settings.cursorInteraction
+            )
+
+            quickPillToggle(
+                title: "Focus",
+                symbol: "text.viewfinder",
+                isOn: $settings.readingFocusEnabled
             )
 
             quickPillToggle(

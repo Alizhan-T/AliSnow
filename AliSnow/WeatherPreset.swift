@@ -158,6 +158,8 @@ final class AppSettings: ObservableObject {
         static let targetFPS = "AliSnow.targetFPS"
         static let autoThrottleLowPower = "AliSnow.autoThrottleLowPower"
         static let overlayAboveWindows = "AliSnow.overlayAboveWindows"
+        static let eyeComfort = "AliSnow.eyeComfort"
+        static let readingFocusEnabled = "AliSnow.readingFocusEnabled"
     }
 
     private let defaults = UserDefaults.standard
@@ -195,6 +197,12 @@ final class AppSettings: ObservableObject {
     @Published var overlayAboveWindows: Bool {
         didSet { defaults.set(overlayAboveWindows, forKey: Keys.overlayAboveWindows) }
     }
+    @Published var eyeComfort: Double {
+        didSet { defaults.set(eyeComfort, forKey: Keys.eyeComfort) }
+    }
+    @Published var readingFocusEnabled: Bool {
+        didSet { defaults.set(readingFocusEnabled, forKey: Keys.readingFocusEnabled) }
+    }
     @Published var launchAtLogin: Bool {
         didSet { updateLaunchAtLogin(launchAtLogin) }
     }
@@ -212,6 +220,8 @@ final class AppSettings: ObservableObject {
         self.targetFPS = defaults.object(forKey: Keys.targetFPS) as? Int ?? 60
         self.autoThrottleLowPower = defaults.object(forKey: Keys.autoThrottleLowPower) as? Bool ?? true
         self.overlayAboveWindows = defaults.object(forKey: Keys.overlayAboveWindows) as? Bool ?? true
+        self.eyeComfort = defaults.object(forKey: Keys.eyeComfort) as? Double ?? 0.35
+        self.readingFocusEnabled = defaults.object(forKey: Keys.readingFocusEnabled) as? Bool ?? true
         self.launchAtLogin = SMAppService.mainApp.status == .enabled
     }
 
@@ -231,6 +241,8 @@ final class AppSettings: ObservableObject {
         targetFPS = 60
         autoThrottleLowPower = true
         overlayAboveWindows = true
+        eyeComfort = 0.35
+        readingFocusEnabled = true
     }
 
     private func updateLaunchAtLogin(_ enabled: Bool) {

@@ -28,6 +28,10 @@ struct WeatherUniforms {
     var backingScale: Float
     var lightningFlash: Float
     var accumulationEnabled: Float
+    var eyeComfort: Float
+    var readingFocusStrength: Float
+    var motionScale: Float
+    var contrastSoftness: Float
     var particleCount: UInt32
     var weatherMode: UInt32
     var obstacleCount: UInt32
@@ -96,6 +100,10 @@ final class SnowRenderer: NSObject, MTKViewDelegate {
     var accumulationEnabled: Bool = true
     var windStrength: Float = 0.25
     var cursorRadiusPoints: Float = 135.0
+    var eyeComfort: Float = 0.35
+    var readingFocusStrength: Float = 1.0
+    var motionScale: Float = 1.0
+    var contrastSoftness: Float = 0.0
     var intensity: Double = 0.60 {
         didSet {
             let clamped = max(0.08, min(1.0, intensity))
@@ -170,12 +178,22 @@ final class SnowRenderer: NSObject, MTKViewDelegate {
         self.activeParticleCount = Int(Double(maxParticleCount) * 0.60)
 
         mtkView.device = device
-        mtkView.colorPixelFormat = .bgra8Unorm
+        mtkView.colorPixelFormat = .bgra8Unorm_srgb
         mtkView.clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 0)
         mtkView.framebufferOnly = true
+        mtkView.autoResizeDrawable = false
         mtkView.wantsLayer = true
         mtkView.layer?.isOpaque = false
         (mtkView.layer as? CAMetalLayer)?.isOpaque = false
+        let initialScale = mtkView.window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2.0
+        mtkView.layer?.contentsScale = initialScale
+        (mtkView.layer as? CAMetalLayer)?.contentsScale = initialScale
+        if mtkView.bounds.width > 1 && mtkView.bounds.height > 1 {
+            mtkView.drawableSize = CGSize(
+                width: round(mtkView.bounds.width * initialScale),
+                height: round(mtkView.bounds.height * initialScale)
+            )
+        }
 
         do {
             self.updatePipeline = try device.makeComputePipelineState(function: updateFn)
@@ -205,8 +223,9 @@ final class SnowRenderer: NSObject, MTKViewDelegate {
         initialParticles.reserveCapacity(maxParticleCount)
         for _ in 0..<maxParticleCount {
             let depth = Float.random(in: 0.18...1.0)
-            let size = (1.8 + depth * 3.8) * scale
-            let fallSpeed = (42.0 + depth * 95.0) * scale
+            // Stored in logical points so apparent size stays identical across 1x and 2x Retina displays
+            let pointSize = 1.6 + depth * 3.4
+            let fallSpeed = (40.0 + depth * 90.0) * scale
             initialParticles.append(
                 WeatherParticle(
                     position: SIMD2<Float>(
@@ -214,7 +233,7 @@ final class SnowRenderer: NSObject, MTKViewDelegate {
                         Float.random(in: 0...max(initialSize.y, 1))
                     ),
                     velocity: SIMD2<Float>(Float.random(in: -15...15) * scale, fallSpeed),
-                    size: size,
+                    size: pointSize,
                     depth: depth,
                     phase: Float.random(in: 0...(Float.pi * 2.0)),
                     alpha: 0.35 + depth * 0.6,
@@ -364,6 +383,27 @@ final class SnowRenderer: NSObject, MTKViewDelegate {
         }
     }
 
+    func syncNativeDrawableSize(for screen: NSScreen? = nil) {
+        guard let view = mtkView else { return }
+        let targetScale = screen?.backingScaleFactor
+            ?? view.window?.backingScaleFactor
+            ?? NSScreen.main?.backingScaleFactor
+            ?? 2.0
+        view.layer?.contentsScale = targetScale
+        (view.layer as? CAMetalLayer)?.contentsScale = targetScale
+
+        let boundsSize = view.bounds.size
+        guard boundsSize.width > 1, boundsSize.height > 1 else { return }
+        let nativeSize = CGSize(
+            width: round(boundsSize.width * targetScale),
+            height: round(boundsSize.height * targetScale)
+        )
+        if view.drawableSize != nativeSize {
+            view.drawableSize = nativeSize
+            mtkView(view, drawableSizeWillChange: nativeSize)
+        }
+    }
+
     func draw(in view: MTKView) {
         let now = CACurrentMediaTime()
         let dt = Float(min(max(now - lastFrameTime, 1.0 / 240.0), 1.0 / 20.0))
@@ -390,12 +430,26 @@ final class SnowRenderer: NSObject, MTKViewDelegate {
             return
         }
 
+        // Keep drawable locked to native screen pixel dimensions (no upscaling blur)
+        let backingScaleCG = view.window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2.0
+        let expectedWidth = round(view.bounds.width * backingScaleCG)
+        let expectedHeight = round(view.bounds.height * backingScaleCG)
+        if expectedWidth > 1 && expectedHeight > 1 {
+            let expectedSize = CGSize(width: expectedWidth, height: expectedHeight)
+            if view.drawableSize != expectedSize {
+                view.layer?.contentsScale = backingScaleCG
+                (view.layer as? CAMetalLayer)?.contentsScale = backingScaleCG
+                view.drawableSize = expectedSize
+                mtkView(view, drawableSizeWillChange: expectedSize)
+            }
+        }
+
         let drawableSize = view.drawableSize
         if drawableSize.width > 1 && drawableSize.height > 1 {
             viewportSize = SIMD2<Float>(Float(drawableSize.width), Float(drawableSize.height))
         }
 
-        let scale = Float(view.window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2.0)
+        let scale = Float(backingScaleCG)
         let mousePos = currentMousePositionInPixels(in: view, scale: scale)
 
         if let prev = lastMousePosition {
@@ -436,6 +490,10 @@ final class SnowRenderer: NSObject, MTKViewDelegate {
             backingScale: scale,
             lightningFlash: lightningFlash,
             accumulationEnabled: accumulationEnabled ? 1.0 : 0.0,
+            eyeComfort: eyeComfort,
+            readingFocusStrength: readingFocusStrength,
+            motionScale: motionScale,
+            contrastSoftness: contrastSoftness,
             particleCount: UInt32(activeParticleCount),
             weatherMode: weatherMode.shaderIndex,
             obstacleCount: UInt32(obstacleCount),
@@ -495,6 +553,7 @@ final class SnowRenderer: NSObject, MTKViewDelegate {
                     renderEncoder.setVertexBuffer(obstacleBuffer, offset: 0, index: 0)
                     renderEncoder.setVertexBuffer(smoothedCapsBuffer, offset: 0, index: 1)
                     renderEncoder.setVertexBytes(&uniforms, length: MemoryLayout<WeatherUniforms>.stride, index: 2)
+                    renderEncoder.setFragmentBytes(&uniforms, length: MemoryLayout<WeatherUniforms>.stride, index: 0)
                     renderEncoder.drawPrimitives(
                         type: .triangle,
                         vertexStart: 0,
@@ -507,6 +566,8 @@ final class SnowRenderer: NSObject, MTKViewDelegate {
             renderEncoder.setRenderPipelineState(particlePipeline)
             renderEncoder.setVertexBuffer(particleBuffer, offset: 0, index: 0)
             renderEncoder.setVertexBytes(&uniforms, length: MemoryLayout<WeatherUniforms>.stride, index: 1)
+            renderEncoder.setVertexBuffer(obstacleBuffer, offset: 0, index: 2)
+            renderEncoder.setFragmentBytes(&uniforms, length: MemoryLayout<WeatherUniforms>.stride, index: 0)
             renderEncoder.drawPrimitives(
                 type: .triangle,
                 vertexStart: 0,

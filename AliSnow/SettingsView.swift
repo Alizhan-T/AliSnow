@@ -100,7 +100,29 @@ struct SettingsView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
 
-            settingsCard(title: "Interaction") {
+            settingsCard(title: "Eye Comfort & Interaction") {
+                Toggle("Reading Focus (Fade Over Windows)", isOn: $settings.readingFocusEnabled)
+                Text("Smoothly dims weather particles over open windows so code and text stay crisp and effortless to read.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+
+                Divider().opacity(0.25)
+
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack {
+                        Text("Eye Comfort Softening")
+                        Spacer()
+                        Text("\(Int(settings.eyeComfort * 100))%")
+                            .font(.caption.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                    }
+                    Slider(value: $settings.eyeComfort, in: 0.0...1.0)
+                        .tint(settings.weatherMode.accentColor)
+                }
+
+                Divider().opacity(0.25)
+
                 Toggle("Cursor Wind & Umbrella Shield", isOn: $settings.cursorInteraction)
                 Text("Move your cursor to part snow, swirl petals/fireflies, shield against rain, or brush away snowdrifts.")
                     .font(.caption)

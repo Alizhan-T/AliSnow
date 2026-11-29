@@ -107,6 +107,7 @@ final class SnowOverlayManager: ObservableObject {
             mtkView.layer?.backgroundColor = NSColor.clear.cgColor
 
             if let renderer = SnowRenderer(mtkView: mtkView) {
+                renderer.syncNativeDrawableSize(for: screen)
                 renderers.append(renderer)
             }
 
@@ -140,6 +141,8 @@ final class SnowOverlayManager: ObservableObject {
             renderer.isSnowing = settings.isActive
             renderer.cursorInteractionEnabled = settings.cursorInteraction
             renderer.accumulationEnabled = settings.accumulationEnabled
+            renderer.eyeComfort = Float(settings.eyeComfort)
+            renderer.readingFocusStrength = settings.readingFocusEnabled ? 1.0 : 0.0
             renderer.intensity = settings.intensity
             renderer.windStrength = Float(settings.windStrength)
             renderer.updateTargetFPS(settings.targetFPS, autoThrottleLowPower: settings.autoThrottleLowPower)
@@ -156,14 +159,15 @@ final class SnowOverlayManager: ObservableObject {
             while !Task.isCancelled {
                 guard let self else { return }
 
-                let shouldScan = self.settings.isActive
-                    && self.settings.accumulationEnabled
+                let needsAccumulationScan = self.settings.accumulationEnabled
                     && self.settings.weatherMode.supportsAccumulation
                     && (self.settings.desktopFoldersEnabled || self.settings.windowTopsEnabled)
+                let needsReadingFocusScan = self.settings.readingFocusEnabled
+                let shouldScan = self.settings.isActive && (needsAccumulationScan || needsReadingFocusScan)
 
                 if shouldScan {
-                    let includeFolders = self.settings.desktopFoldersEnabled
-                    let includeWindows = self.settings.windowTopsEnabled
+                    let includeFolders = needsAccumulationScan && self.settings.desktopFoldersEnabled
+                    let includeWindows = (needsAccumulationScan && self.settings.windowTopsEnabled) || needsReadingFocusScan
                     let primaryHeight = NSScreen.screens.first?.frame.height ?? 900
                     let snapshots: [ScreenDisplaySnapshot] = self.overlayWindows.map { win in
                         let frame = win.screen?.frame ?? win.frame
