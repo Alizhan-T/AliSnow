@@ -249,6 +249,22 @@ struct SettingsView: View {
             }
 
             settingsCard(title: "Live GPU Telemetry") {
+                if let errorMessage = overlayManager.rendererErrorMessage {
+                    HStack(alignment: .top, spacing: 8) {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .foregroundStyle(.yellow)
+                        Text(errorMessage)
+                            .font(.caption)
+                            .foregroundStyle(.primary)
+                    }
+                    .padding(8)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .fill(Color.orange.opacity(0.18))
+                    )
+                }
+
                 HStack(spacing: 12) {
                     telemetryTile(
                         label: "Particles",
@@ -266,6 +282,10 @@ struct SettingsView: View {
                         icon: "cpu"
                     )
                 }
+
+                Text("Shader library: \(overlayManager.shaderSourceLabel)")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
             }
         }
     }

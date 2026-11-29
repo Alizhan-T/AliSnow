@@ -41,10 +41,30 @@ targets:
         COMBINE_HIDPI_IMAGES: YES
         ENABLE_APP_SANDBOX: NO
         CODE_SIGN_ENTITLEMENTS: ""
+  AliSnowTests:
+    type: bundle.unit-test
+    platform: macOS
+    deploymentTarget: "14.0"
+    sources:
+      - path: AliSnowTests
+    dependencies:
+      - target: AliSnow
+    settings:
+      base:
+        PRODUCT_NAME: AliSnowTests
+        PRODUCT_BUNDLE_IDENTIFIER: com.alisnow.AliSnowTests
+        GENERATE_INFOPLIST_FILE: YES
+        ENABLE_APP_SANDBOX: NO
+        CODE_SIGN_ENTITLEMENTS: ""
 schemes:
   AliSnow:
     build:
       targets:
         AliSnow: all
+        AliSnowTests: [test]
     run:
       config: Debug
+    test:
+      config: Debug
+      targets:
+        - AliSnowTests

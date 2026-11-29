@@ -16,6 +16,8 @@ final class SnowOverlayManager: ObservableObject {
     @Published private(set) var activeParticleCount: Int = 0
     @Published private(set) var activeComfortReasons: [String] = []
     @Published private(set) var effectiveEyeComfort: Double = 0.35
+    @Published private(set) var rendererErrorMessage: String?
+    @Published private(set) var shaderSourceLabel: String = "Metal"
 
     private let settings: AppSettings
     private var overlaysByDisplay: [CGDirectDisplayID: DisplayOverlay] = [:]
@@ -89,6 +91,13 @@ final class SnowOverlayManager: ObservableObject {
                 .store(in: &cancellables)
         }
 
+        NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in
+                self?.shutdown()
+            }
+            .store(in: &cancellables)
+
         // Passive global drag monitor accelerates obstacle scanning while dragging a window
         dragEventMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDragged, .leftMouseUp]) { [weak self] _ in
             Task { @MainActor [weak self] in
@@ -96,6 +105,17 @@ final class SnowOverlayManager: ObservableObject {
                 self.recentWindowDragUntil = Date().addingTimeInterval(0.6)
                 self.triggerObstacleScanNow()
             }
+        }
+    }
+
+    private func shutdown() {
+        obstacleTimer?.invalidate()
+        obstacleTimer = nil
+        comfortTimer?.invalidate()
+        comfortTimer = nil
+        if let monitor = dragEventMonitor {
+            NSEvent.removeMonitor(monitor)
+            dragEventMonitor = nil
         }
     }
 
@@ -170,7 +190,8 @@ final class SnowOverlayManager: ObservableObject {
             mtkView.layer?.isOpaque = false
             mtkView.layer?.backgroundColor = NSColor.clear.cgColor
 
-            if let renderer = SnowRenderer(mtkView: mtkView) {
+            do {
+                let renderer = try SnowRenderer(mtkView: mtkView)
                 renderer.syncNativeDrawableSize(for: screen)
                 window.contentView = mtkView
                 window.setFrame(screen.frame, display: true)
@@ -181,6 +202,13 @@ final class SnowOverlayManager: ObservableObject {
                     mtkView: mtkView,
                     renderer: renderer
                 )
+                shaderSourceLabel = renderer.shaderLoadSource.rawValue
+                rendererErrorMessage = nil
+            } catch {
+                let message = error.localizedDescription
+                NSLog("AliSnow: Renderer initialization failed: \(message)")
+                rendererErrorMessage = message
+                window.close()
             }
         }
 

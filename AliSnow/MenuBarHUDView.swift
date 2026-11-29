@@ -31,6 +31,27 @@ struct MenuBarHUDView: View {
 
             VStack(spacing: 12) {
                 headerBar
+                if let errorMessage = overlayManager.rendererErrorMessage {
+                    HStack(alignment: .top, spacing: 8) {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .foregroundStyle(.yellow)
+                            .font(.system(size: 12))
+                        Text(errorMessage)
+                            .font(.system(size: 10.5, weight: .medium))
+                            .foregroundStyle(.primary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    .padding(9)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .fill(Color.orange.opacity(0.18))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                    .strokeBorder(Color.orange.opacity(0.45), lineWidth: 0.8)
+                            )
+                    )
+                }
                 weatherGrid
                 controlsCard
                 quickActionsRow

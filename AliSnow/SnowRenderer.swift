@@ -38,10 +38,48 @@ struct WeatherUniforms {
     var heightmapBins: UInt32
 }
 
+enum ShaderLoadSource: String, Sendable {
+    case defaultMetallib = "default.metallib"
+    case runtimeSourceFallback = "SnowShaders.metal (runtime fallback)"
+}
+
+enum RendererInitError: LocalizedError, Sendable {
+    case noMetalDevice
+    case commandQueueFailed
+    case shaderSourceMissing
+    case shaderCompileFailed(String)
+    case missingShaderFunction(String)
+    case pipelineFailed(String)
+    case bufferAllocationFailed
+
+    var errorDescription: String? {
+        switch self {
+        case .noMetalDevice:
+            return "No compatible Metal GPU was found on this Mac."
+        case .commandQueueFailed:
+            return "Failed to create a Metal command queue."
+        case .shaderSourceMissing:
+            return "Precompiled default.metallib is missing and SnowShaders.metal was not found in the app bundle."
+        case .shaderCompileFailed(let detail):
+            return "Failed to compile Metal shaders: \(detail)"
+        case .missingShaderFunction(let name):
+            return "Required Metal shader function '\(name)' is missing from the shader library."
+        case .pipelineFailed(let detail):
+            return "Failed to create Metal render/compute pipeline: \(detail)"
+        case .bufferAllocationFailed:
+            return "Failed to allocate GPU particle buffers."
+        }
+    }
+}
+
 @MainActor
 final class SnowRenderer: NSObject, MTKViewDelegate {
     private static let heightmapBinCount = 256
     private static let maxObstacles = DesktopObstacleScanner.maxObstacles
+    /// Cache compiled shader library per GPU device so multi-display setups never recompile source redundantly.
+    private static var cachedLibraryByDeviceID: [UInt64: (library: MTLLibrary, source: ShaderLoadSource)] = [:]
+
+    let shaderLoadSource: ShaderLoadSource
 
     private let device: MTLDevice
     private let commandQueue: MTLCommandQueue
@@ -122,22 +160,39 @@ final class SnowRenderer: NSObject, MTKViewDelegate {
     var activeParticlesReadout: Int { activeParticleCount }
     var trackedObstaclesReadout: Int { obstacleCount }
 
-    private static func makeShaderLibrary(device: MTLDevice) -> MTLLibrary? {
+    private static func loadShaderLibrary(device: MTLDevice) throws -> (library: MTLLibrary, source: ShaderLoadSource) {
+        if let cached = cachedLibraryByDeviceID[device.registryID] {
+            return cached
+        }
+
+        // Prefer precompiled default.metallib whenever present in the bundle
         if let defaultLibrary = device.makeDefaultLibrary(),
            defaultLibrary.makeFunction(name: "updateWeather") != nil {
-            return defaultLibrary
+            let result = (defaultLibrary, ShaderLoadSource.defaultMetallib)
+            cachedLibraryByDeviceID[device.registryID] = result
+            return result
         }
+
+        // Fallback to runtime compilation of bundled SnowShaders.metal only when default.metallib is unavailable
         guard let url = Bundle.main.url(forResource: "SnowShaders", withExtension: "metal") else {
-            NSLog("AliSnow: SnowShaders.metal not found in app bundle.")
-            return nil
+            throw RendererInitError.shaderSourceMissing
         }
         do {
             let source = try String(contentsOf: url, encoding: .utf8)
-            return try device.makeLibrary(source: source, options: nil)
+            let compiled = try device.makeLibrary(source: source, options: nil)
+            let result = (compiled, ShaderLoadSource.runtimeSourceFallback)
+            cachedLibraryByDeviceID[device.registryID] = result
+            return result
         } catch {
-            NSLog("AliSnow: Failed to compile SnowShaders.metal: \(error)")
-            return nil
+            throw RendererInitError.shaderCompileFailed(error.localizedDescription)
         }
+    }
+
+    private static func requireFunction(_ name: String, from library: MTLLibrary) throws -> MTLFunction {
+        guard let fn = library.makeFunction(name: name) else {
+            throw RendererInitError.missingShaderFunction(name)
+        }
+        return fn
     }
 
     private static func makeAlphaBlendedPipeline(
@@ -160,24 +215,27 @@ final class SnowRenderer: NSObject, MTKViewDelegate {
         return try device.makeRenderPipelineState(descriptor: descriptor)
     }
 
-    init?(mtkView: MTKView, maxParticleCount: Int = 2500) {
-        guard let device = mtkView.device ?? MTLCreateSystemDefaultDevice(),
-              let commandQueue = device.makeCommandQueue(),
-              let library = Self.makeShaderLibrary(device: device),
-              let updateFn = library.makeFunction(name: "updateWeather"),
-              let smoothFn = library.makeFunction(name: "smoothAccumulation"),
-              let particleVert = library.makeFunction(name: "particleVertex"),
-              let particleFrag = library.makeFunction(name: "particleFragment"),
-              let driftVert = library.makeFunction(name: "bottomDriftVertex"),
-              let driftFrag = library.makeFunction(name: "bottomDriftFragment"),
-              let capVert = library.makeFunction(name: "obstacleCapVertex"),
-              let capFrag = library.makeFunction(name: "obstacleCapFragment"),
-              let fullVert = library.makeFunction(name: "fullscreenVertex"),
-              let atmoFrag = library.makeFunction(name: "atmosphereFragment")
-        else {
-            return nil
+    init(mtkView: MTKView, maxParticleCount: Int = 2500) throws {
+        guard let device = mtkView.device ?? MTLCreateSystemDefaultDevice() else {
+            throw RendererInitError.noMetalDevice
+        }
+        guard let commandQueue = device.makeCommandQueue() else {
+            throw RendererInitError.commandQueueFailed
         }
 
+        let (library, loadSource) = try Self.loadShaderLibrary(device: device)
+        let updateFn = try Self.requireFunction("updateWeather", from: library)
+        let smoothFn = try Self.requireFunction("smoothAccumulation", from: library)
+        let particleVert = try Self.requireFunction("particleVertex", from: library)
+        let particleFrag = try Self.requireFunction("particleFragment", from: library)
+        let driftVert = try Self.requireFunction("bottomDriftVertex", from: library)
+        let driftFrag = try Self.requireFunction("bottomDriftFragment", from: library)
+        let capVert = try Self.requireFunction("obstacleCapVertex", from: library)
+        let capFrag = try Self.requireFunction("obstacleCapFragment", from: library)
+        let fullVert = try Self.requireFunction("fullscreenVertex", from: library)
+        let atmoFrag = try Self.requireFunction("atmosphereFragment", from: library)
+
+        self.shaderLoadSource = loadSource
         self.device = device
         self.commandQueue = commandQueue
         self.mtkView = mtkView
@@ -218,8 +276,7 @@ final class SnowRenderer: NSObject, MTKViewDelegate {
                 device: device, vertex: fullVert, fragment: atmoFrag, pixelFormat: mtkView.colorPixelFormat
             )
         } catch {
-            NSLog("AliSnow: Failed to create Metal pipeline states: \(error)")
-            return nil
+            throw RendererInitError.pipelineFailed(error.localizedDescription)
         }
 
         let initialSize = Self.resolveInitialViewportSize(for: mtkView)
@@ -278,7 +335,7 @@ final class SnowRenderer: NSObject, MTKViewDelegate {
                 options: .storageModeShared
               )
         else {
-            return nil
+            throw RendererInitError.bufferAllocationFailed
         }
 
         self.particleBuffer = particleBuf
