@@ -1,0 +1,111 @@
+import AppKit
+import Foundation
+import IOKit.graphics
+
+struct ComfortEnvironment: Equatable, Sendable {
+    var hourOfDay: Int
+    var displayBrightness: Double?
+    var reduceMotion: Bool
+    var lowPowerMode: Bool
+}
+
+struct EffectiveComfortState: Equatable, Sendable {
+    var eyeComfort: Double
+    var contrastSoftness: Double
+    var motionScale: Double
+    var intensityMultiplier: Double
+    var allowLightning: Bool
+    var activeReasons: [String]
+}
+
+enum ComfortPolicy {
+    static func isNightHour(_ hour: Int) -> Bool {
+        hour >= 21 || hour < 7
+    }
+
+    static func evaluate(
+        comfortModeEnabled: Bool,
+        userEyeComfort: Double,
+        autoComfortEnabled: Bool,
+        environment: ComfortEnvironment
+    ) -> EffectiveComfortState {
+        let baseComfort = comfortModeEnabled ? max(0.0, min(1.0, userEyeComfort)) : 0.0
+        var eyeComfort = baseComfort
+        var contrastSoftness = comfortModeEnabled ? baseComfort * 0.45 : 0.0
+        var motionScale = comfortModeEnabled ? (1.0 - baseComfort * 0.25) : 1.0
+        var intensityMultiplier = 1.0
+        var allowLightning = true
+        var reasons: [String] = []
+
+        if autoComfortEnabled {
+            if isNightHour(environment.hourOfDay) {
+                eyeComfort = max(eyeComfort, 0.52)
+                contrastSoftness = max(contrastSoftness, 0.35)
+                intensityMultiplier *= 0.82
+                reasons.append("Night")
+            }
+
+            if let brightness = environment.displayBrightness, brightness < 0.35 {
+                let darkness = (0.35 - max(0.0, brightness)) / 0.35
+                eyeComfort = max(eyeComfort, 0.45 + darkness * 0.30)
+                contrastSoftness = max(contrastSoftness, 0.28 + darkness * 0.25)
+                intensityMultiplier *= (1.0 - darkness * 0.18)
+                reasons.append("Low Brightness")
+            }
+
+            if environment.reduceMotion {
+                motionScale = min(motionScale, 0.42)
+                intensityMultiplier *= 0.65
+                contrastSoftness = max(contrastSoftness, 0.30)
+                allowLightning = false
+                reasons.append("Reduce Motion")
+            }
+
+            if environment.lowPowerMode {
+                intensityMultiplier *= 0.78
+                eyeComfort = max(eyeComfort, 0.40)
+                reasons.append("Low Power")
+            }
+        }
+
+        return EffectiveComfortState(
+            eyeComfort: max(0.0, min(1.0, eyeComfort)),
+            contrastSoftness: max(0.0, min(1.0, contrastSoftness)),
+            motionScale: max(0.25, min(1.0, motionScale)),
+            intensityMultiplier: max(0.25, min(1.0, intensityMultiplier)),
+            allowLightning: allowLightning,
+            activeReasons: reasons
+        )
+    }
+
+    /// Reads display brightness via public IOKit graphics API if available (returns nil on unsupported displays).
+    static func currentDisplayBrightness() -> Double? {
+        var iterator: io_iterator_t = 0
+        guard IOServiceGetMatchingServices(kIOMainPortDefault, IOServiceMatching("IODisplayConnect"), &iterator) == KERN_SUCCESS else {
+            return nil
+        }
+        defer { IOObjectRelease(iterator) }
+
+        var service = IOIteratorNext(iterator)
+        while service != 0 {
+            defer { IOObjectRelease(service) }
+            var level: Float = 0
+            if IODisplayGetFloatParameter(service, 0, kIODisplayBrightnessKey as CFString, &level) == KERN_SUCCESS {
+                return Double(max(0.0, min(1.0, level)))
+            }
+            service = IOIteratorNext(iterator)
+        }
+        return nil
+    }
+
+    @MainActor
+    static func currentEnvironment(date: Date = Date()) -> ComfortEnvironment {
+        let hour = Calendar.current.component(.hour, from: date)
+        return ComfortEnvironment(
+            hourOfDay: hour,
+            displayBrightness: currentDisplayBrightness(),
+            reduceMotion: NSWorkspace.shared.accessibilityDisplayShouldReduceMotion,
+            lowPowerMode: ProcessInfo.processInfo.isLowPowerModeEnabled
+        )
+    }
+}

@@ -5,80 +5,144 @@ import SwiftUI
 
 @MainActor
 final class SnowOverlayManager: ObservableObject {
+    private struct DisplayOverlay {
+        let displayID: CGDirectDisplayID
+        let window: NSWindow
+        let mtkView: MTKView
+        let renderer: SnowRenderer
+    }
+
     @Published private(set) var trackedObstacleCount: Int = 0
     @Published private(set) var activeParticleCount: Int = 0
+    @Published private(set) var activeComfortReasons: [String] = []
+    @Published private(set) var effectiveEyeComfort: Double = 0.35
 
     private let settings: AppSettings
-    private var overlayWindows: [NSWindow] = []
-    private var renderers: [SnowRenderer] = []
+    private var overlaysByDisplay: [CGDirectDisplayID: DisplayOverlay] = [:]
     private var cancellables: Set<AnyCancellable> = []
-    private nonisolated(unsafe) var obstacleTask: Task<Void, Never>?
-    private nonisolated(unsafe) var screenObserver: NSObjectProtocol?
-    private nonisolated(unsafe) var powerObserver: NSObjectProtocol?
+    private var obstacleTimer: Timer?
+    private var comfortTimer: Timer?
+    private var isScanInFlight = false
+    private var recentWindowDragUntil: Date = .distantPast
+    private var dragEventMonitor: Any?
 
     init(settings: AppSettings) {
         self.settings = settings
         setupOverlays()
-        bindSettings()
-        startObstacleTracking()
-
-        screenObserver = NotificationCenter.default.addObserver(
-            forName: NSApplication.didChangeScreenParametersNotification,
-            object: nil,
-            queue: .main
-        ) { [weak self] _ in
-            Task { @MainActor in
-                self?.setupOverlays()
-            }
-        }
-
-        powerObserver = NotificationCenter.default.addObserver(
-            forName: .NSProcessInfoPowerStateDidChange,
-            object: nil,
-            queue: .main
-        ) { [weak self] _ in
-            Task { @MainActor in
-                self?.applySettings()
-            }
-        }
-    }
-
-    deinit {
-        obstacleTask?.cancel()
-        if let observer = screenObserver {
-            NotificationCenter.default.removeObserver(observer)
-        }
-        if let observer = powerObserver {
-            NotificationCenter.default.removeObserver(observer)
-        }
+        bindSettingsAndSystemEvents()
+        startTimers()
     }
 
     func clearAccumulation() {
-        for renderer in renderers {
-            renderer.clearAccumulation()
+        for overlay in overlaysByDisplay.values {
+            overlay.renderer.clearAccumulation()
         }
     }
 
-    private func bindSettings() {
+    private func bindSettingsAndSystemEvents() {
         settings.objectWillChange
             .receive(on: RunLoop.main)
             .sink { [weak self] _ in
                 Task { @MainActor [weak self] in
                     self?.applySettings()
+                    self?.triggerObstacleScanNow()
                 }
             }
             .store(in: &cancellables)
+
+        NotificationCenter.default.publisher(for: NSApplication.didChangeScreenParametersNotification)
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in
+                self?.setupOverlays()
+                self?.triggerObstacleScanNow()
+            }
+            .store(in: &cancellables)
+
+        NotificationCenter.default.publisher(for: .NSProcessInfoPowerStateDidChange)
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in
+                self?.applySettings()
+            }
+            .store(in: &cancellables)
+
+        let workspaceNC = NSWorkspace.shared.notificationCenter
+        workspaceNC.publisher(for: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification)
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in
+                self?.applySettings()
+            }
+            .store(in: &cancellables)
+
+        // Event-driven window/space updates so Reading Focus tracks app switching & spaces immediately
+        let windowChangeEvents: [Notification.Name] = [
+            NSWorkspace.didActivateApplicationNotification,
+            NSWorkspace.didHideApplicationNotification,
+            NSWorkspace.didUnhideApplicationNotification,
+            NSWorkspace.activeSpaceDidChangeNotification
+        ]
+        for name in windowChangeEvents {
+            workspaceNC.publisher(for: name)
+                .receive(on: RunLoop.main)
+                .sink { [weak self] _ in
+                    self?.triggerObstacleScanNow()
+                }
+                .store(in: &cancellables)
+        }
+
+        // Passive global drag monitor accelerates obstacle scanning while dragging a window
+        dragEventMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDragged, .leftMouseUp]) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.recentWindowDragUntil = Date().addingTimeInterval(0.6)
+                self.triggerObstacleScanNow()
+            }
+        }
     }
 
-    private func setupOverlays() {
-        for window in overlayWindows {
-            window.orderOut(nil)
-            window.close()
+    private func startTimers() {
+        obstacleTimer?.invalidate()
+        obstacleTimer = Timer.scheduledTimer(withTimeInterval: 0.12, repeats: true) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                let now = Date()
+                // Scan fast (~120 ms) while dragging windows, otherwise ~480 ms idle cadence
+                if now <= self.recentWindowDragUntil || self.idleTickCounter % 4 == 0 {
+                    self.triggerObstacleScanNow()
+                }
+                self.idleTickCounter &+= 1
+            }
         }
-        overlayWindows.removeAll()
-        renderers.removeAll()
 
-        for screen in NSScreen.screens {
+        // Re-evaluate night schedule & display brightness every 30 seconds
+        comfortTimer?.invalidate()
+        comfortTimer = Timer.scheduledTimer(withTimeInterval: 30.0, repeats: true) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.applySettings()
+            }
+        }
+    }
+
+    private var idleTickCounter: UInt = 0
+
+    /// Reconciles overlay windows per CGDirectDisplayID so accumulated snowdrifts are preserved
+    /// whenever screen parameters update without disconnecting that display.
+    private func setupOverlays() {
+        let screens = NSScreen.screens
+        var activeDisplayIDs: Set<CGDirectDisplayID> = []
+
+        for (index, screen) in screens.enumerated() {
+            let displayID = Self.displayID(for: screen, fallbackIndex: index)
+            activeDisplayIDs.insert(displayID)
+
+            if let existing = overlaysByDisplay[displayID] {
+                existing.window.setFrame(screen.frame, display: true)
+                existing.mtkView.frame = CGRect(origin: .zero, size: screen.frame.size)
+                existing.renderer.syncNativeDrawableSize(for: screen)
+                existing.window.level = resolvedWindowLevel()
+                existing.window.orderFrontRegardless()
+                continue
+            }
+
             let window = NSWindow(
                 contentRect: CGRect(origin: .zero, size: screen.frame.size),
                 styleMask: [.borderless],
@@ -108,102 +172,137 @@ final class SnowOverlayManager: ObservableObject {
 
             if let renderer = SnowRenderer(mtkView: mtkView) {
                 renderer.syncNativeDrawableSize(for: screen)
-                renderers.append(renderer)
+                window.contentView = mtkView
+                window.setFrame(screen.frame, display: true)
+                window.orderFrontRegardless()
+                overlaysByDisplay[displayID] = DisplayOverlay(
+                    displayID: displayID,
+                    window: window,
+                    mtkView: mtkView,
+                    renderer: renderer
+                )
             }
+        }
 
-            window.contentView = mtkView
-            window.setFrame(screen.frame, display: true)
-            window.orderFrontRegardless()
-            overlayWindows.append(window)
+        // Remove overlays only for displays that were actually disconnected
+        let disconnectedIDs = Set(overlaysByDisplay.keys).subtracting(activeDisplayIDs)
+        for displayID in disconnectedIDs {
+            if let removed = overlaysByDisplay.removeValue(forKey: displayID) {
+                removed.window.orderOut(nil)
+                removed.window.close()
+            }
         }
 
         applySettings()
+    }
+
+    private static func displayID(for screen: NSScreen, fallbackIndex: Int) -> CGDirectDisplayID {
+        if let number = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber {
+            return CGDirectDisplayID(number.uint32Value)
+        }
+        return CGDirectDisplayID(fallbackIndex + 1)
     }
 
     private func resolvedWindowLevel() -> NSWindow.Level {
         if settings.overlayAboveWindows {
             return .statusBar
         }
-        // Sit right above Finder desktop icons, behind normal application windows
         return NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.desktopIconWindow)) + 1)
     }
 
     private func applySettings() {
         let level = resolvedWindowLevel()
-        for window in overlayWindows {
-            if window.level != level {
-                window.level = level
-            }
-        }
+        let env = ComfortPolicy.currentEnvironment()
+        let effectiveComfort = ComfortPolicy.evaluate(
+            comfortModeEnabled: settings.comfortModeEnabled,
+            userEyeComfort: settings.eyeComfort,
+            autoComfortEnabled: settings.autoComfortEnabled,
+            environment: env
+        )
 
-        for renderer in renderers {
+        activeComfortReasons = effectiveComfort.activeReasons
+        effectiveEyeComfort = effectiveComfort.eyeComfort
+
+        for overlay in overlaysByDisplay.values {
+            if overlay.window.level != level {
+                overlay.window.level = level
+            }
+
+            let renderer = overlay.renderer
             renderer.weatherMode = settings.weatherMode
             renderer.isSnowing = settings.isActive
             renderer.cursorInteractionEnabled = settings.cursorInteraction
             renderer.accumulationEnabled = settings.accumulationEnabled
-            renderer.eyeComfort = Float(settings.eyeComfort)
+            renderer.eyeComfort = Float(effectiveComfort.eyeComfort)
+            renderer.contrastSoftness = Float(effectiveComfort.contrastSoftness)
+            renderer.motionScale = Float(effectiveComfort.motionScale)
+            renderer.allowLightning = effectiveComfort.allowLightning
             renderer.readingFocusStrength = settings.readingFocusEnabled ? 1.0 : 0.0
+            renderer.intensityMultiplier = effectiveComfort.intensityMultiplier
             renderer.intensity = settings.intensity
             renderer.windStrength = Float(settings.windStrength)
             renderer.updateTargetFPS(settings.targetFPS, autoThrottleLowPower: settings.autoThrottleLowPower)
         }
 
-        activeParticleCount = renderers.first?.activeParticlesReadout ?? 0
+        activeParticleCount = overlaysByDisplay.values.first?.renderer.activeParticlesReadout ?? 0
     }
 
-    private func startObstacleTracking() {
-        obstacleTask?.cancel()
+    private func triggerObstacleScanNow() {
+        guard !isScanInFlight else { return }
+
+        let needsAccumulationScan = settings.accumulationEnabled
+            && settings.weatherMode.supportsAccumulation
+            && (settings.desktopFoldersEnabled || settings.windowTopsEnabled)
+        let needsReadingFocusScan = settings.readingFocusEnabled
+        let shouldScan = settings.isActive && (needsAccumulationScan || needsReadingFocusScan)
+
+        guard shouldScan else {
+            for overlay in overlaysByDisplay.values {
+                overlay.renderer.updateObstacles([])
+            }
+            trackedObstacleCount = 0
+            return
+        }
+
+        let includeFolders = needsAccumulationScan && settings.desktopFoldersEnabled
+        let includeWindows = (needsAccumulationScan && settings.windowTopsEnabled) || needsReadingFocusScan
+        let primaryHeight = NSScreen.screens.first?.frame.height ?? 900
         let ownPID = ProcessInfo.processInfo.processIdentifier
 
-        obstacleTask = Task { [weak self] in
-            while !Task.isCancelled {
+        let scanTargets: [(displayID: CGDirectDisplayID, snapshot: ScreenDisplaySnapshot)] = overlaysByDisplay.values.map { overlay in
+            let frame = overlay.window.screen?.frame ?? overlay.window.frame
+            let scale = overlay.window.screen?.backingScaleFactor ?? overlay.window.backingScaleFactor
+            return (
+                displayID: overlay.displayID,
+                snapshot: ScreenDisplaySnapshot(
+                    screenFrame: frame,
+                    primaryScreenHeight: primaryHeight,
+                    backingScale: scale
+                )
+            )
+        }
+
+        isScanInFlight = true
+        Task.detached(priority: .utility) {
+            let scanned: [(CGDirectDisplayID, [TrackedObstacle])] = scanTargets.map { target in
+                let rects = DesktopObstacleScanner.scanObstacles(
+                    for: target.snapshot,
+                    includeDesktopFolders: includeFolders,
+                    includeWindowTops: includeWindows,
+                    ownProcessID: ownPID
+                )
+                return (target.displayID, rects)
+            }
+
+            await MainActor.run { [weak self] in
                 guard let self else { return }
-
-                let needsAccumulationScan = self.settings.accumulationEnabled
-                    && self.settings.weatherMode.supportsAccumulation
-                    && (self.settings.desktopFoldersEnabled || self.settings.windowTopsEnabled)
-                let needsReadingFocusScan = self.settings.readingFocusEnabled
-                let shouldScan = self.settings.isActive && (needsAccumulationScan || needsReadingFocusScan)
-
-                if shouldScan {
-                    let includeFolders = needsAccumulationScan && self.settings.desktopFoldersEnabled
-                    let includeWindows = (needsAccumulationScan && self.settings.windowTopsEnabled) || needsReadingFocusScan
-                    let primaryHeight = NSScreen.screens.first?.frame.height ?? 900
-                    let snapshots: [ScreenDisplaySnapshot] = self.overlayWindows.map { win in
-                        let frame = win.screen?.frame ?? win.frame
-                        let scale = win.screen?.backingScaleFactor ?? win.backingScaleFactor
-                        return ScreenDisplaySnapshot(
-                            screenFrame: frame,
-                            primaryScreenHeight: primaryHeight,
-                            backingScale: scale
-                        )
-                    }
-
-                    let scannedPerScreen: [[ObstacleRect]] = await Task.detached(priority: .utility) {
-                        snapshots.map { snap in
-                            DesktopObstacleScanner.scanObstacles(
-                                for: snap,
-                                includeDesktopFolders: includeFolders,
-                                includeWindowTops: includeWindows,
-                                ownProcessID: ownPID
-                            )
-                        }
-                    }.value
-
-                    var total = 0
-                    for (index, rects) in scannedPerScreen.enumerated() where index < self.renderers.count {
-                        self.renderers[index].updateObstacles(rects)
-                        total += rects.count
-                    }
-                    self.trackedObstacleCount = total
-                } else {
-                    for renderer in self.renderers {
-                        renderer.updateObstacles([])
-                    }
-                    self.trackedObstacleCount = 0
+                self.isScanInFlight = false
+                var total = 0
+                for (displayID, rects) in scanned {
+                    self.overlaysByDisplay[displayID]?.renderer.updateObstacles(rects)
+                    total += rects.count
                 }
-
-                try? await Task.sleep(for: .milliseconds(650))
+                self.trackedObstacleCount = total
             }
         }
     }

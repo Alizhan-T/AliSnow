@@ -68,6 +68,7 @@ final class SnowRenderer: NSObject, MTKViewDelegate {
     private var lastMousePosition: SIMD2<Float>?
     private var smoothedMouseVelocity: SIMD2<Float> = .zero
 
+    private var obstacleInterpolator = ObstacleInterpolator(maxCount: SnowRenderer.maxObstacles)
     private var obstacleCount: Int = 0
     private var lightningFlash: Float = 0
     private var nextLightningTime: Float = 5.0
@@ -104,12 +105,18 @@ final class SnowRenderer: NSObject, MTKViewDelegate {
     var readingFocusStrength: Float = 1.0
     var motionScale: Float = 1.0
     var contrastSoftness: Float = 0.0
+    var allowLightning: Bool = true
+    var intensityMultiplier: Double = 1.0 {
+        didSet { recalculateActiveParticles() }
+    }
     var intensity: Double = 0.60 {
-        didSet {
-            let clamped = max(0.08, min(1.0, intensity))
-            let modeScale: Double = (weatherMode == .fireflies) ? 0.14 : 1.0
-            activeParticleCount = max(45, Int(Double(maxParticleCount) * clamped * modeScale))
-        }
+        didSet { recalculateActiveParticles() }
+    }
+
+    private func recalculateActiveParticles() {
+        let clamped = max(0.08, min(1.0, intensity * intensityMultiplier))
+        let modeScale: Double = (weatherMode == .fireflies) ? 0.14 : 1.0
+        activeParticleCount = max(40, Int(Double(maxParticleCount) * clamped * modeScale))
     }
 
     var activeParticlesReadout: Int { activeParticleCount }
@@ -304,8 +311,13 @@ final class SnowRenderer: NSObject, MTKViewDelegate {
         mtkView?.preferredFramesPerSecond = max(24, min(120, effectiveFPS))
     }
 
-    func updateObstacles(_ obstacles: [ObstacleRect]) {
-        let count = min(obstacles.count, Self.maxObstacles)
+    func updateObstacles(_ obstacles: [TrackedObstacle]) {
+        obstacleInterpolator.updateTargets(obstacles)
+    }
+
+    private func stepAndUploadObstacles(deltaTime dt: Float) {
+        let interpolated = obstacleInterpolator.step(deltaTime: dt)
+        let count = min(interpolated.count, Self.maxObstacles)
         let dst = obstacleBuffer.contents().bindMemory(to: ObstacleRect.self, capacity: Self.maxObstacles)
         let rawCaps = obstacleCapsBuffer.contents().bindMemory(to: UInt32.self, capacity: Self.maxObstacles)
         let smoothCaps = smoothedCapsBuffer.contents().bindMemory(to: Float.self, capacity: Self.maxObstacles)
@@ -324,13 +336,13 @@ final class SnowRenderer: NSObject, MTKViewDelegate {
         }
 
         for i in 0..<count {
-            let newRect = obstacles[i]
+            let newRect = interpolated[i]
             dst[i] = newRect
             var matchedRaw: UInt32 = 0
             var matchedSmooth: Float = 0
             for j in 0..<previousRects.count {
                 let delta = simd_abs(previousRects[j].bounds - newRect.bounds)
-                if delta.x < 18 && delta.y < 18 && delta.z < 24 {
+                if delta.x < 24 && delta.y < 24 && delta.z < 28 {
                     matchedRaw = previousRawCaps[j]
                     matchedSmooth = previousSmoothCaps[j]
                     break
@@ -470,9 +482,10 @@ final class SnowRenderer: NSObject, MTKViewDelegate {
         lastMousePosition = mousePos
 
         elapsedTime += dt
+        stepAndUploadObstacles(deltaTime: dt)
 
-        // Occasional realistic lightning flash in Storm mode
-        if weatherMode == .storm {
+        // Occasional realistic lightning flash in Storm mode (disabled automatically under Reduce Motion)
+        if weatherMode == .storm && allowLightning {
             if elapsedTime >= nextLightningTime {
                 lightningFlash = Float.random(in: 0.72...1.0)
                 nextLightningTime = elapsedTime + Float.random(in: 5.5...13.0)

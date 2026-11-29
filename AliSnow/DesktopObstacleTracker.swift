@@ -8,9 +8,85 @@ struct ObstacleRect: Equatable, Sendable {
     var bounds: SIMD4<Float>
     /// 0 = window top edge, 1 = Finder desktop folder/icon
     var kind: Float
-    var padding1: Float = 0
+    /// Smooth presence weight (0..1) for fade-in/out without jumping
+    var weight: Float = 1.0
     var padding2: Float = 0
     var padding3: Float = 0
+}
+
+struct TrackedObstacle: Equatable, Sendable {
+    var id: UInt64
+    var rect: ObstacleRect
+}
+
+/// Pure per-frame obstacle interpolator so Reading Focus & snow caps glide smoothly when windows move or close.
+struct ObstacleInterpolator: Sendable {
+    struct Entry: Equatable, Sendable {
+        var id: UInt64
+        var current: ObstacleRect
+        var target: ObstacleRect
+        var active: Bool
+    }
+
+    private(set) var entries: [Entry] = []
+    let maxCount: Int
+
+    init(maxCount: Int = DesktopObstacleScanner.maxObstacles) {
+        self.maxCount = maxCount
+    }
+
+    mutating func updateTargets(_ incoming: [TrackedObstacle]) {
+        var incomingByID: [UInt64: ObstacleRect] = [:]
+        for item in incoming.prefix(maxCount) {
+            incomingByID[item.id] = item.rect
+        }
+
+        // Update existing entries or mark missing ones for smooth fade-out
+        for i in entries.indices {
+            let id = entries[i].id
+            if let nextRect = incomingByID.removeValue(forKey: id) {
+                entries[i].target = nextRect
+                entries[i].active = true
+            } else {
+                entries[i].active = false
+                entries[i].target.weight = 0.0
+            }
+        }
+
+        // Append newly discovered obstacles starting with low weight for smooth fade-in
+        for item in incoming.prefix(maxCount) where incomingByID[item.id] != nil {
+            guard entries.count < maxCount else { break }
+            var initial = item.rect
+            initial.weight = 0.05
+            entries.append(Entry(id: item.id, current: initial, target: item.rect, active: true))
+        }
+    }
+
+    mutating func step(deltaTime dt: Float) -> [ObstacleRect] {
+        let clampedDT = max(0.0001, min(dt, 0.05))
+        let posFactor = 1.0 - exp(-22.0 * clampedDT)
+        let weightFactor = 1.0 - exp(-12.0 * clampedDT)
+
+        var idx = 0
+        while idx < entries.count {
+            entries[idx].current.bounds = simd_mix(
+                entries[idx].current.bounds,
+                entries[idx].target.bounds,
+                SIMD4<Float>(repeating: posFactor)
+            )
+            entries[idx].current.kind = entries[idx].target.kind
+            let targetWeight: Float = entries[idx].active ? entries[idx].target.weight : 0.0
+            entries[idx].current.weight += (targetWeight - entries[idx].current.weight) * weightFactor
+
+            if !entries[idx].active && entries[idx].current.weight < 0.015 {
+                entries.remove(at: idx)
+            } else {
+                idx += 1
+            }
+        }
+
+        return entries.prefix(maxCount).map(\.current)
+    }
 }
 
 struct ScreenDisplaySnapshot: Sendable {
@@ -43,8 +119,8 @@ enum DesktopObstacleScanner {
         includeDesktopFolders: Bool,
         includeWindowTops: Bool,
         ownProcessID: pid_t
-    ) -> [ObstacleRect] {
-        var results: [ObstacleRect] = []
+    ) -> [TrackedObstacle] {
+        var results: [TrackedObstacle] = []
         results.reserveCapacity(maxObstacles)
 
         // Screen bounds in global top-left Quartz coordinates
@@ -57,26 +133,27 @@ enum DesktopObstacleScanner {
 
         if includeDesktopFolders {
             let folderRects = scanFinderDesktopIcons()
-            for quartzRect in folderRects where results.count < maxObstacles {
+            for (index, quartzRect) in folderRects.enumerated() where results.count < maxObstacles {
                 if let local = convertQuartzRectToMetalPixels(
                     quartzRect: quartzRect,
                     screenQuartzRect: screenQuartzRect,
                     scale: snapshot.backingScale
                 ) {
-                    results.append(ObstacleRect(bounds: local, kind: 1.0))
+                    let folderID = 0x8000_0000_0000_0000 | UInt64(index)
+                    results.append(TrackedObstacle(id: folderID, rect: ObstacleRect(bounds: local, kind: 1.0, weight: 1.0)))
                 }
             }
         }
 
         if includeWindowTops {
-            let windowRects = scanVisibleWindows(ownProcessID: ownProcessID)
-            for quartzRect in windowRects where results.count < maxObstacles {
+            let windowItems = scanVisibleWindows(ownProcessID: ownProcessID)
+            for item in windowItems where results.count < maxObstacles {
                 if let local = convertQuartzRectToMetalPixels(
-                    quartzRect: quartzRect,
+                    quartzRect: item.rect,
                     screenQuartzRect: screenQuartzRect,
                     scale: snapshot.backingScale
                 ) {
-                    results.append(ObstacleRect(bounds: local, kind: 0.0))
+                    results.append(TrackedObstacle(id: item.windowID, rect: ObstacleRect(bounds: local, kind: 0.0, weight: 1.0)))
                 }
             }
         }
@@ -84,7 +161,7 @@ enum DesktopObstacleScanner {
         return results
     }
 
-    private static func convertQuartzRectToMetalPixels(
+    static func convertQuartzRectToMetalPixels(
         quartzRect: CGRect,
         screenQuartzRect: CGRect,
         scale: CGFloat
@@ -110,13 +187,13 @@ enum DesktopObstacleScanner {
     }
 
     /// Reads visible normal-layer app windows using CoreGraphics (requires zero permissions).
-    private static func scanVisibleWindows(ownProcessID: pid_t) -> [CGRect] {
+    private static func scanVisibleWindows(ownProcessID: pid_t) -> [(windowID: UInt64, rect: CGRect)] {
         let options: CGWindowListOption = [.optionOnScreenOnly, .excludeDesktopElements]
         guard let infoList = CGWindowListCopyWindowInfo(options, kCGNullWindowID) as? [[String: Any]] else {
             return []
         }
 
-        var rects: [CGRect] = []
+        var items: [(windowID: UInt64, rect: CGRect)] = []
         for info in infoList {
             guard let layer = info[kCGWindowLayer as String] as? Int, layer == 0 else {
                 continue
@@ -145,12 +222,13 @@ enum DesktopObstacleScanner {
                     continue
                 }
             }
-            rects.append(rect)
-            if rects.count >= 24 {
+            let winNum = (info[kCGWindowNumber as String] as? NSNumber)?.uint64Value ?? UInt64(items.count + 1)
+            items.append((windowID: winNum, rect: rect))
+            if items.count >= 24 {
                 break
             }
         }
-        return rects
+        return items
     }
 
     /// Reads Finder Desktop icon bounding boxes via Accessibility API when granted.

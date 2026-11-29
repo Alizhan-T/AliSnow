@@ -158,11 +158,13 @@ final class AppSettings: ObservableObject {
         static let targetFPS = "AliSnow.targetFPS"
         static let autoThrottleLowPower = "AliSnow.autoThrottleLowPower"
         static let overlayAboveWindows = "AliSnow.overlayAboveWindows"
+        static let comfortModeEnabled = "AliSnow.comfortModeEnabled"
         static let eyeComfort = "AliSnow.eyeComfort"
         static let readingFocusEnabled = "AliSnow.readingFocusEnabled"
+        static let autoComfortEnabled = "AliSnow.autoComfortEnabled"
     }
 
-    private let defaults = UserDefaults.standard
+    private let defaults: UserDefaults
 
     @Published var weatherMode: WeatherMode {
         didSet { defaults.set(weatherMode.rawValue, forKey: Keys.weatherMode) }
@@ -197,17 +199,24 @@ final class AppSettings: ObservableObject {
     @Published var overlayAboveWindows: Bool {
         didSet { defaults.set(overlayAboveWindows, forKey: Keys.overlayAboveWindows) }
     }
+    @Published var comfortModeEnabled: Bool {
+        didSet { defaults.set(comfortModeEnabled, forKey: Keys.comfortModeEnabled) }
+    }
     @Published var eyeComfort: Double {
         didSet { defaults.set(eyeComfort, forKey: Keys.eyeComfort) }
     }
     @Published var readingFocusEnabled: Bool {
         didSet { defaults.set(readingFocusEnabled, forKey: Keys.readingFocusEnabled) }
     }
+    @Published var autoComfortEnabled: Bool {
+        didSet { defaults.set(autoComfortEnabled, forKey: Keys.autoComfortEnabled) }
+    }
     @Published var launchAtLogin: Bool {
         didSet { updateLaunchAtLogin(launchAtLogin) }
     }
 
-    init() {
+    init(defaults: UserDefaults = .standard, syncLaunchAtLogin: Bool = true) {
+        self.defaults = defaults
         let savedMode = defaults.string(forKey: Keys.weatherMode).flatMap(WeatherMode.init(rawValue:)) ?? .snow
         self.weatherMode = savedMode
         self.isActive = defaults.object(forKey: Keys.isActive) as? Bool ?? true
@@ -220,9 +229,11 @@ final class AppSettings: ObservableObject {
         self.targetFPS = defaults.object(forKey: Keys.targetFPS) as? Int ?? 60
         self.autoThrottleLowPower = defaults.object(forKey: Keys.autoThrottleLowPower) as? Bool ?? true
         self.overlayAboveWindows = defaults.object(forKey: Keys.overlayAboveWindows) as? Bool ?? true
+        self.comfortModeEnabled = defaults.object(forKey: Keys.comfortModeEnabled) as? Bool ?? true
         self.eyeComfort = defaults.object(forKey: Keys.eyeComfort) as? Double ?? 0.35
         self.readingFocusEnabled = defaults.object(forKey: Keys.readingFocusEnabled) as? Bool ?? true
-        self.launchAtLogin = SMAppService.mainApp.status == .enabled
+        self.autoComfortEnabled = defaults.object(forKey: Keys.autoComfortEnabled) as? Bool ?? true
+        self.launchAtLogin = syncLaunchAtLogin ? (SMAppService.mainApp.status == .enabled) : false
     }
 
     func selectMode(_ mode: WeatherMode) {
@@ -241,8 +252,10 @@ final class AppSettings: ObservableObject {
         targetFPS = 60
         autoThrottleLowPower = true
         overlayAboveWindows = true
+        comfortModeEnabled = true
         eyeComfort = 0.35
         readingFocusEnabled = true
+        autoComfortEnabled = true
     }
 
     private func updateLaunchAtLogin(_ enabled: Bool) {

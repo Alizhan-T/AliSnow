@@ -28,7 +28,7 @@ struct WeatherParticle {
 struct ObstacleRect {
     float4 bounds; // x, y, width, height in pixel coords (top-left origin)
     float kind;    // 0 = window, 1 = Finder folder
-    float pad1;
+    float weight;  // 0..1 smooth fade weight for Reading Focus & caps
     float pad2;
     float pad3;
 };
@@ -100,13 +100,15 @@ static inline float computeReadingFocusFade(
 
     for (uint i = 0; i < obstacleCount; i++) {
         if (obstacles[i].kind >= 0.5) continue; // Only fade over open windows, not Finder icons
+        float w = clamp(obstacles[i].weight, 0.0, 1.0);
+        if (w <= 0.005) continue;
         float4 b = obstacles[i].bounds;
         float2 minPt = b.xy;
         float2 maxPt = b.xy + b.zw;
         float2 dMin = pixelPos - minPt;
         float2 dMax = maxPt - pixelPos;
         float inset = min(min(dMin.x, dMax.x), min(dMin.y, dMax.y));
-        float coverage = smoothstep(-feather * 0.35, feather, inset);
+        float coverage = smoothstep(-feather * 0.35, feather, inset) * w;
         maxCoverage = max(maxCoverage, coverage);
     }
 

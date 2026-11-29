@@ -234,14 +234,27 @@ struct MenuBarHUDView: View {
                     Label("Eye Comfort", systemImage: "eye")
                         .font(.system(size: 11, weight: .medium))
                         .foregroundStyle(.secondary)
+                    if !overlayManager.activeComfortReasons.isEmpty {
+                        Text(overlayManager.activeComfortReasons.joined(separator: " · "))
+                            .font(.system(size: 9.5, weight: .semibold, design: .rounded))
+                            .foregroundStyle(settings.weatherMode.accentColor)
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 1.5)
+                            .background(
+                                Capsule().fill(settings.weatherMode.accentColor.opacity(0.16))
+                            )
+                            .lineLimit(1)
+                    }
                     Spacer()
-                    Text("\(Int(settings.eyeComfort * 100))%")
+                    Text("\(Int(overlayManager.effectiveEyeComfort * 100))%")
                         .font(.system(size: 11, weight: .semibold, design: .monospaced))
                         .foregroundStyle(.primary)
                 }
                 Slider(value: $settings.eyeComfort, in: 0.0...1.0)
                     .tint(settings.weatherMode.accentColor)
                     .controlSize(.small)
+                    .disabled(!settings.comfortModeEnabled)
+                    .opacity(settings.comfortModeEnabled ? 1.0 : 0.45)
             }
         }
         .padding(10)
@@ -263,17 +276,23 @@ struct MenuBarHUDView: View {
     }
 
     private var quickActionsRow: some View {
-        HStack(spacing: 7) {
+        HStack(spacing: 6) {
             quickPillToggle(
-                title: (settings.weatherMode == .rain || settings.weatherMode == .storm) ? "Umbrella" : "Cursor",
-                symbol: (settings.weatherMode == .rain || settings.weatherMode == .storm) ? "umbrella.fill" : "cursorarrow.motionlines",
-                isOn: $settings.cursorInteraction
+                title: "Comfort",
+                symbol: "eye.fill",
+                isOn: $settings.comfortModeEnabled
             )
 
             quickPillToggle(
                 title: "Focus",
                 symbol: "text.viewfinder",
                 isOn: $settings.readingFocusEnabled
+            )
+
+            quickPillToggle(
+                title: (settings.weatherMode == .rain || settings.weatherMode == .storm) ? "Umbrella" : "Cursor",
+                symbol: (settings.weatherMode == .rain || settings.weatherMode == .storm) ? "umbrella.fill" : "cursorarrow.motionlines",
+                isOn: $settings.cursorInteraction
             )
 
             quickPillToggle(
@@ -289,7 +308,7 @@ struct MenuBarHUDView: View {
                     Image(systemName: "sparkles.rectangle.stack")
                         .font(.system(size: 12, weight: .semibold))
                     Text("Sweep")
-                        .font(.system(size: 10, weight: .medium, design: .rounded))
+                        .font(.system(size: 9.5, weight: .medium, design: .rounded))
                 }
                 .foregroundStyle(.primary)
                 .frame(maxWidth: .infinity)

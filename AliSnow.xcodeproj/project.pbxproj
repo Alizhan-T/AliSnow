@@ -10,6 +10,7 @@
 		1227E2BF652D7A4BACC323BB /* SnowRenderer.swift in Sources */ = {isa = PBXBuildFile; fileRef = 41411F5D80D1C4FA11119A36 /* SnowRenderer.swift */; };
 		1B5F441C5F047376ADD7C200 /* SnowShaders.metal in CopyFiles */ = {isa = PBXBuildFile; fileRef = 567FE89DD00628A12DE85E6D /* SnowShaders.metal */; };
 		261ED62CE98CE7D4B5659B21 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 858B1122606B56105CA0B921 /* Assets.xcassets */; };
+		2EA0E3306A9532FB30AC75AB /* ComfortPolicy.swift in Sources */ = {isa = PBXBuildFile; fileRef = E236D67EA6E45C04EFDE93DA /* ComfortPolicy.swift */; };
 		397988B53FF56AE8ACED5B20 /* DesktopObstacleTracker.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3BFB86C183B9E05130CB718A /* DesktopObstacleTracker.swift */; };
 		4DF382D1698B17ED9638B632 /* MenuBarHUDView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 43216308326649FCE6A354D0 /* MenuBarHUDView.swift */; };
 		687AB407960615975F6BB6EA /* WeatherPreset.swift in Sources */ = {isa = PBXBuildFile; fileRef = 474CF0D2E1F83548B33A69BE /* WeatherPreset.swift */; };
@@ -40,6 +41,7 @@
 		567FE89DD00628A12DE85E6D /* SnowShaders.metal */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.metal; path = SnowShaders.metal; sourceTree = "<group>"; };
 		858B1122606B56105CA0B921 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		D7E259F6F22ED58FF012A83B /* SettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsView.swift; sourceTree = "<group>"; };
+		E236D67EA6E45C04EFDE93DA /* ComfortPolicy.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ComfortPolicy.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXGroup section */
@@ -64,6 +66,7 @@
 			children = (
 				2517FCCCC9DE8A79B9ED6C44 /* AliSnowApp.swift */,
 				858B1122606B56105CA0B921 /* Assets.xcassets */,
+				E236D67EA6E45C04EFDE93DA /* ComfortPolicy.swift */,
 				3BFB86C183B9E05130CB718A /* DesktopObstacleTracker.swift */,
 				43216308326649FCE6A354D0 /* MenuBarHUDView.swift */,
 				D7E259F6F22ED58FF012A83B /* SettingsView.swift */,
@@ -146,6 +149,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				BE5BCF409ED282DC13B1B4B3 /* AliSnowApp.swift in Sources */,
+				2EA0E3306A9532FB30AC75AB /* ComfortPolicy.swift in Sources */,
 				397988B53FF56AE8ACED5B20 /* DesktopObstacleTracker.swift in Sources */,
 				4DF382D1698B17ED9638B632 /* MenuBarHUDView.swift in Sources */,
 				DF880CB41654E1BAA3D3562A /* SettingsView.swift in Sources */,

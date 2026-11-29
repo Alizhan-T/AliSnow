@@ -101,6 +101,17 @@ struct SettingsView: View {
             }
 
             settingsCard(title: "Eye Comfort & Interaction") {
+                Toggle("Eye Comfort Mode", isOn: $settings.comfortModeEnabled)
+                Toggle("Auto-Comfort (Night, Low Brightness, Reduce Motion, Low Power)", isOn: $settings.autoComfortEnabled)
+                if !overlayManager.activeComfortReasons.isEmpty {
+                    Text("Auto-Comfort active: \(overlayManager.activeComfortReasons.joined(separator: ", "))")
+                        .font(.caption)
+                        .foregroundStyle(settings.weatherMode.accentColor)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+
+                Divider().opacity(0.25)
+
                 Toggle("Reading Focus (Fade Over Windows)", isOn: $settings.readingFocusEnabled)
                 Text("Smoothly dims weather particles over open windows so code and text stay crisp and effortless to read.")
                     .font(.caption)
@@ -119,6 +130,7 @@ struct SettingsView: View {
                     }
                     Slider(value: $settings.eyeComfort, in: 0.0...1.0)
                         .tint(settings.weatherMode.accentColor)
+                        .disabled(!settings.comfortModeEnabled)
                 }
 
                 Divider().opacity(0.25)
