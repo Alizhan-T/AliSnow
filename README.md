@@ -24,11 +24,29 @@ A native macOS atmospheric weather overlay powered by **Metal** and **SwiftUI** 
 - **Zero-Idle Efficiency** — Metal compute + instanced quad rendering, real `MTKView` suspension when paused (**0% CPU/GPU**), and automatic 30 FPS throttling in Low Power Mode.
 - **App Sandbox Disabled** — ready for direct macOS distribution and Finder desktop integration.
 
-## Download
+## Installation / Установка
 
-Grab the latest Universal macOS `.dmg` (Apple Silicon & Intel) from [GitHub Releases](https://github.com/Alizhan-T/AliSnow/releases/latest), drag **AliSnow** into **Applications**, and launch it.
+Grab the latest Universal macOS `.dmg` (Apple Silicon & Intel) from [GitHub Releases](https://github.com/Alizhan-T/AliSnow/releases/latest), open it, and drag **AliSnow** into **Applications**.
 
-> **First launch note:** Since releases are ad-hoc signed without an Apple Developer ID, on first launch macOS may prompt Gatekeeper — open **System Settings → Privacy & Security → Open Anyway** once.
+### Why AliSnow is not notarized / Почему приложение не нотаризовано
+AliSnow is a free, open-source indie project signed with a local **ad-hoc signature** (`codesign --force --deep --sign -`) rather than a paid Apple Developer Program (\$99/year) notarization certificate. Every line of source code is public in this repository, and you can inspect or build it from scratch with Xcode at any time.
+
+### First Launch on macOS / Первый запуск на macOS
+1. Open `AliSnow-<version>.dmg` and drag **AliSnow** to **Applications** (*Программы*).
+2. Launch **AliSnow**. macOS Gatekeeper will warn that the app is not notarized — click **Done** (*Готово*).
+3. Open **System Settings → Privacy & Security** (*Системные настройки → Конфиденциальность и безопасность*), scroll down, click **Open Anyway** (*«Всё равно открыть»*) next to AliSnow, and confirm with your password or Touch ID.
+4. **Fallback (Terminal):** if the button does not appear, clear the quarantine attribute manually:
+   ```bash
+   xattr -dr com.apple.quarantine /Applications/AliSnow.app
+   ```
+
+### Homebrew (Personal Tap)
+A ready-to-use Cask formula and setup guide for a personal Homebrew tap are located in [docs/homebrew-tap/](docs/homebrew-tap/README.md).
+
+### Releasing & Sparkle EdDSA Updates
+Pushing any `v*` tag (e.g., `git tag v1.2.0 && git push origin v1.2.0`) triggers [`.github/workflows/release.yml`](.github/workflows/release.yml):
+- Runs unit tests (`AliSnowTests`), builds a Universal (`arm64` + `x86_64`) Release `.app` with `MARKETING_VERSION` and `CURRENT_PROJECT_VERSION` derived from the tag, ad-hoc signs it, packages the `.dmg`, computes `SHA256SUMS.txt`, and publishes a GitHub Release with auto-generated changelog and first-launch instructions.
+- **Optional Sparkle EdDSA signing:** configure repository secret `SPARKLE_PRIVATE_KEY` and repository variable `SPARKLE_PUBLIC_KEY` (injected into `Info.plist` as `SUPublicEDKey`) to automatically sign releases and publish `appcast.xml`.
 
 ## Requirements
 

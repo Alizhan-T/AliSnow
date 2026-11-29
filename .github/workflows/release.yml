@@ -7,67 +7,167 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Release version (e.g. 1.0.0)"
+        description: "Release version (e.g. 1.2.0)"
         required: true
         default: "1.0.0"
 
 permissions:
   contents: write
 
+env:
+  SPARKLE_VERSION: "2.6.4"
+
 jobs:
   build-and-release:
-    name: Build & Publish AliSnow DMG
+    name: Build, ad-hoc sign & publish AliSnow
     runs-on: macos-15
+    env:
+      # Optional secrets/variables. If unset, Sparkle signing & appcast are skipped.
+      SPARKLE_PRIVATE_KEY: ${{ secrets.SPARKLE_PRIVATE_KEY }}
+      SPARKLE_PUBLIC_KEY: ${{ vars.SPARKLE_PUBLIC_KEY }}
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
-      - name: Resolve version and tag
+      - name: Resolve version & build number from tag
         id: meta
         run: |
           if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-            VERSION="${{ inputs.version }}"
-            TAG="v${VERSION#v}"
+            RAW="${{ inputs.version }}"
           else
-            TAG="${GITHUB_REF_NAME}"
-            VERSION="${TAG#v}"
+            RAW="${GITHUB_REF_NAME}"
           fi
+          VERSION="${RAW#v}"
+          TAG="v${VERSION}"
+          CORE="${VERSION%%[-+]*}"
+          IFS='.' read -r MAJOR MINOR PATCH <<< "$CORE"
+          BUILD_NUMBER=$(( 10#${MAJOR:-0} * 10000 + 10#${MINOR:-0} * 100 + 10#${PATCH:-0} ))
           echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
           echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
-          echo "Building AliSnow ${VERSION} (tag: ${TAG})"
+          echo "build=${BUILD_NUMBER}" >> "$GITHUB_OUTPUT"
+          echo "AliSnow ${VERSION} (build ${BUILD_NUMBER}), tag ${TAG}"
 
       - name: Show Xcode environment
         run: xcodebuild -version
 
-      - name: Build Release .app and package .dmg
+      - name: Run unit tests
+        run: |
+          xcodebuild \
+            -project AliSnow.xcodeproj \
+            -scheme AliSnow \
+            -configuration Debug \
+            -derivedDataPath build/TestData \
+            -destination "platform=macOS" \
+            test
+
+      - name: Build Universal app, ad-hoc sign & package DMG
         run: |
           chmod +x scripts/build-dmg.sh
-          ./scripts/build-dmg.sh "${{ steps.meta.outputs.version }}"
+          ./scripts/build-dmg.sh "${{ steps.meta.outputs.version }}" "${{ steps.meta.outputs.build }}"
+
+      - name: Verify bundle version & signature
+        run: |
+          APP="build/ReleaseBuild/Build/Products/Release/AliSnow.app"
+          /usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$APP/Contents/Info.plist"
+          /usr/libexec/PlistBuddy -c "Print :CFBundleVersion" "$APP/Contents/Info.plist"
+          lipo -archs "$APP/Contents/MacOS/AliSnow"
+          codesign -dv "$APP" 2>&1 | grep -E "Signature|Identifier|Format"
 
       - name: Generate SHA-256 checksum
+        id: checksum
         run: |
           cd dist
-          shasum -a 256 "AliSnow-${{ steps.meta.outputs.version }}.dmg" > SHA256SUMS.txt
+          DMG="AliSnow-${{ steps.meta.outputs.version }}.dmg"
+          shasum -a 256 "$DMG" > SHA256SUMS.txt
           cat SHA256SUMS.txt
+          echo "sha256=$(cut -d ' ' -f1 SHA256SUMS.txt)" >> "$GITHUB_OUTPUT"
+
+      - name: Sign DMG with Sparkle EdDSA & generate appcast.xml
+        if: ${{ env.SPARKLE_PRIVATE_KEY != '' }}
+        run: |
+          set -euo pipefail
+          VERSION="${{ steps.meta.outputs.version }}"
+          BUILD="${{ steps.meta.outputs.build }}"
+          TAG="${{ steps.meta.outputs.tag }}"
+          DMG="dist/AliSnow-${VERSION}.dmg"
+
+          mkdir -p "$RUNNER_TEMP/sparkle"
+          curl -fsSL "https://github.com/sparkle-project/Sparkle/releases/download/${SPARKLE_VERSION}/Sparkle-${SPARKLE_VERSION}.tar.xz" \
+            | tar -xJ -C "$RUNNER_TEMP/sparkle"
+
+          KEY_FILE="$RUNNER_TEMP/sparkle_ed_key"
+          ( umask 077 && printf '%s' "$SPARKLE_PRIVATE_KEY" > "$KEY_FILE" )
+          SIG_ATTRS="$("$RUNNER_TEMP/sparkle/bin/sign_update" --ed-key-file "$KEY_FILE" "$DMG")"
+          rm -f "$KEY_FILE"
+          echo "Sparkle signature attributes: ${SIG_ATTRS}"
+
+          PUB_DATE="$(date -u '+%a, %d %b %Y %H:%M:%S +0000')"
+          DOWNLOAD_URL="https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}/AliSnow-${VERSION}.dmg"
+          cat > dist/appcast.xml <<EOF
+          <?xml version="1.0" encoding="utf-8"?>
+          <rss version="2.0" xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle">
+            <channel>
+              <title>AliSnow</title>
+              <link>https://github.com/${GITHUB_REPOSITORY}</link>
+              <item>
+                <title>AliSnow ${VERSION}</title>
+                <pubDate>${PUB_DATE}</pubDate>
+                <sparkle:version>${BUILD}</sparkle:version>
+                <sparkle:shortVersionString>${VERSION}</sparkle:shortVersionString>
+                <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
+                <sparkle:releaseNotesLink>https://github.com/${GITHUB_REPOSITORY}/releases/tag/${TAG}</sparkle:releaseNotesLink>
+                <enclosure url="${DOWNLOAD_URL}" ${SIG_ATTRS} type="application/octet-stream"/>
+              </item>
+            </channel>
+          </rss>
+          EOF
+          sed -i '' 's/^          //' dist/appcast.xml
+          cat dist/appcast.xml
+
+      - name: Compose release notes
+        run: |
+          VERSION="${{ steps.meta.outputs.version }}"
+          SHA="${{ steps.checksum.outputs.sha256 }}"
+          cat > "$RUNNER_TEMP/release-body.md" <<EOF
+          Universal macOS build (**Apple Silicon & Intel**, macOS 14.0+) · build ${{ steps.meta.outputs.build }}
+
+          ### Как открыть приложение при первом запуске
+          AliSnow подписан ad-hoc и **не нотаризован** Apple (у проекта нет платной Apple Developer Program; исходный код открыт, приложение можно собрать самому).
+
+          1. Скачайте **\`AliSnow-${VERSION}.dmg\`**, откройте его и перетащите **AliSnow** в **Программы (Applications)**.
+          2. Запустите AliSnow. macOS покажет предупреждение — нажмите **Готово**.
+          3. Откройте **Системные настройки → Конфиденциальность и безопасность**, прокрутите вниз и нажмите **«Всё равно открыть»** рядом с сообщением об AliSnow, затем подтвердите паролем.
+
+          Запасной вариант, если кнопки нет: снимите карантин в Терминале
+          \`\`\`bash
+          xattr -dr com.apple.quarantine /Applications/AliSnow.app
+          \`\`\`
+
+          <details><summary>English</summary>
+
+          AliSnow is ad-hoc signed and **not notarized**. After moving it to Applications, launch it once, then go to **System Settings → Privacy & Security** and click **Open Anyway**. Fallback: \`xattr -dr com.apple.quarantine /Applications/AliSnow.app\`.
+          </details>
+
+          ### SHA-256
+          \`\`\`
+          ${SHA}  AliSnow-${VERSION}.dmg
+          \`\`\`
+          EOF
+          sed -i '' 's/^          //' "$RUNNER_TEMP/release-body.md"
+          cat "$RUNNER_TEMP/release-body.md"
 
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.meta.outputs.tag }}
           name: AliSnow ${{ steps.meta.outputs.tag }}
+          body_path: ${{ runner.temp }}/release-body.md
           generate_release_notes: true
-          body: |
-            ## AliSnow ${{ steps.meta.outputs.tag }}
-
-            Universal macOS build (**Apple Silicon & Intel**, macOS 14.0+).
-
-            ### Install
-            1. Download **`AliSnow-${{ steps.meta.outputs.version }}.dmg`** below.
-            2. Open the `.dmg` and drag **AliSnow** into **Applications**.
-            3. Launch **AliSnow** from Applications or Spotlight.
-
-            > **First launch note (unsigned indie build):** If macOS Gatekeeper warns that AliSnow is from an unidentified developer, open **System Settings → Privacy & Security** and click **Open Anyway** once.
+          fail_on_unmatched_files: false
           files: |
             dist/AliSnow-${{ steps.meta.outputs.version }}.dmg
             dist/SHA256SUMS.txt
+            dist/appcast.xml

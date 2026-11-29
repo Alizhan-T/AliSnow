@@ -56,6 +56,7 @@
 		BA553C80501E2544F4BFB89A /* HeightmapModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HeightmapModel.swift; sourceTree = "<group>"; };
 		D7E259F6F22ED58FF012A83B /* SettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsView.swift; sourceTree = "<group>"; };
 		D9E01FDEC9AD2A6B39DF96E9 /* AliSnowTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = AliSnowTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+		DF38E2D7EE3B5FB8FD4A9E84 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = Info.plist; sourceTree = "<group>"; };
 		E236D67EA6E45C04EFDE93DA /* ComfortPolicy.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ComfortPolicy.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
@@ -94,6 +95,7 @@
 				E236D67EA6E45C04EFDE93DA /* ComfortPolicy.swift */,
 				3BFB86C183B9E05130CB718A /* DesktopObstacleTracker.swift */,
 				BA553C80501E2544F4BFB89A /* HeightmapModel.swift */,
+				DF38E2D7EE3B5FB8FD4A9E84 /* Info.plist */,
 				43216308326649FCE6A354D0 /* MenuBarHUDView.swift */,
 				D7E259F6F22ED58FF012A83B /* SettingsView.swift */,
 				41411F5D80D1C4FA11119A36 /* SnowRenderer.swift */,
@@ -304,6 +306,7 @@
 				CURRENT_PROJECT_VERSION = 1;
 				ENABLE_APP_SANDBOX = NO;
 				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = AliSnow/Info.plist;
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.utilities";
 				INFOPLIST_KEY_LSUIElement = YES;
 				INFOPLIST_KEY_NSHumanReadableCopyright = "";
@@ -316,6 +319,7 @@
 				PRODUCT_BUNDLE_IDENTIFIER = com.alisnow.AliSnow;
 				PRODUCT_NAME = AliSnow;
 				SDKROOT = macosx;
+				SPARKLE_PUBLIC_KEY = "";
 			};
 			name = Release;
 		};
@@ -350,6 +354,7 @@
 				CURRENT_PROJECT_VERSION = 1;
 				ENABLE_APP_SANDBOX = NO;
 				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = AliSnow/Info.plist;
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.utilities";
 				INFOPLIST_KEY_LSUIElement = YES;
 				INFOPLIST_KEY_NSHumanReadableCopyright = "";
@@ -362,6 +367,7 @@
 				PRODUCT_BUNDLE_IDENTIFIER = com.alisnow.AliSnow;
 				PRODUCT_NAME = AliSnow;
 				SDKROOT = macosx;
+				SPARKLE_PUBLIC_KEY = "";
 			};
 			name = Debug;
 		};
