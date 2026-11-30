@@ -44,8 +44,22 @@ struct ObstacleInterpolator: Sendable {
 
     @discardableResult
     mutating func updateTargets(_ incoming: [TrackedObstacle], rapidMoveThresholdPx: Float = 36.0) -> [ObstacleDislodgementEvent] {
+        let incomingCount = min(incoming.count, maxCount)
+        if entries.count == incomingCount {
+            var identical = true
+            for i in 0..<incomingCount {
+                if !entries[i].active || entries[i].id != incoming[i].id || entries[i].target != incoming[i].rect {
+                    identical = false
+                    break
+                }
+            }
+            if identical {
+                return []
+            }
+        }
+
         var events: [ObstacleDislodgementEvent] = []
-        var incomingByID: [UInt64: ObstacleRect] = [:]
+        var incomingByID: [UInt64: ObstacleRect] = Dictionary(minimumCapacity: incomingCount)
         for item in incoming.prefix(maxCount) {
             incomingByID[item.id] = item.rect
         }
@@ -94,7 +108,7 @@ struct ObstacleInterpolator: Sendable {
         return events
     }
 
-    mutating func step(deltaTime dt: Float) -> [ObstacleRect] {
+    mutating func stepInPlace(deltaTime dt: Float) {
         let clampedDT = max(0.0001, min(dt, 0.05))
         let posFactor = 1.0 - exp(-22.0 * clampedDT)
         let weightFactor = 1.0 - exp(-12.0 * clampedDT)
@@ -134,18 +148,48 @@ struct ObstacleInterpolator: Sendable {
         }
 
         isSettled = allSettled
+    }
+
+    mutating func step(deltaTime dt: Float) -> [ObstacleRect] {
+        stepInPlace(deltaTime: dt)
         return entries.prefix(maxCount).map(\.current)
     }
+}
+
+struct VisibleWindowInfo: Equatable, Sendable {
+    let windowID: UInt64
+    let rect: CGRect
+    let ownerName: String
 }
 
 struct ScreenDisplaySnapshot: Sendable {
     let screenFrame: CGRect
     let primaryScreenHeight: CGFloat
     let backingScale: CGFloat
+
+    var quartzRect: CGRect {
+        CGRect(
+            x: screenFrame.origin.x,
+            y: primaryScreenHeight - screenFrame.maxY,
+            width: screenFrame.width,
+            height: screenFrame.height
+        )
+    }
 }
 
 enum DesktopObstacleScanner {
     static let maxObstacles = 64
+
+    private static let ignoredOwners: Set<String> = [
+        "Window Server",
+        "Dock",
+        "Control Center",
+        "Notification Center",
+        "Wallpaper",
+        "WallpaperAgent",
+        "WindowManager",
+        "loginwindow"
+    ]
 
     static var isAccessibilityTrusted: Bool {
         AXIsProcessTrusted()
@@ -168,18 +212,14 @@ enum DesktopObstacleScanner {
         includeDesktopFolders: Bool,
         includeWindowTops: Bool,
         ownProcessID: pid_t,
-        cachedFolderRects: [CGRect]? = nil
+        cachedFolderRects: [CGRect]? = nil,
+        cachedWindows: [VisibleWindowInfo]? = nil
     ) -> [TrackedObstacle] {
         var results: [TrackedObstacle] = []
         results.reserveCapacity(maxObstacles)
 
         // Screen bounds in global top-left Quartz coordinates
-        let screenQuartzRect = CGRect(
-            x: snapshot.screenFrame.origin.x,
-            y: snapshot.primaryScreenHeight - snapshot.screenFrame.maxY,
-            width: snapshot.screenFrame.width,
-            height: snapshot.screenFrame.height
-        )
+        let screenQuartzRect = snapshot.quartzRect
 
         if includeDesktopFolders {
             let folderRects = cachedFolderRects ?? scanFinderDesktopIcons()
@@ -196,7 +236,7 @@ enum DesktopObstacleScanner {
         }
 
         if includeWindowTops {
-            let windowItems = scanVisibleWindows(ownProcessID: ownProcessID)
+            let windowItems = cachedWindows ?? scanVisibleWindowsSnapshot(ownProcessID: ownProcessID)
             for item in windowItems where results.count < maxObstacles {
                 if let local = convertQuartzRectToMetalPixels(
                     quartzRect: item.rect,
@@ -209,6 +249,33 @@ enum DesktopObstacleScanner {
         }
 
         return results
+    }
+
+    /// Detects whether a visible application window (native fullscreen space, video player, game, or presentation)
+    /// completely covers the given display, including the top menu-bar strip.
+    static func isScreenCoveredByFullscreenWindow(
+        windows: [VisibleWindowInfo],
+        screenQuartzRect: CGRect
+    ) -> Bool {
+        guard screenQuartzRect.width > 1, screenQuartzRect.height > 1 else {
+            return false
+        }
+        for item in windows {
+            if item.ownerName == "Finder" || ignoredOwners.contains(item.ownerName) {
+                continue
+            }
+            let intersection = item.rect.intersection(screenQuartzRect)
+            if intersection.isNull {
+                continue
+            }
+            let coversWidth = intersection.width >= screenQuartzRect.width - 2.0
+            let coversHeight = intersection.height >= screenQuartzRect.height - 2.0
+            let coversTopEdge = item.rect.minY <= screenQuartzRect.minY + 2.0
+            if coversWidth && coversHeight && coversTopEdge {
+                return true
+            }
+        }
+        return false
     }
 
     static func scanFinderDesktopIcons() -> [CGRect] {
@@ -240,14 +307,15 @@ enum DesktopObstacleScanner {
         )
     }
 
-    /// Reads visible normal-layer app windows using CoreGraphics (requires zero permissions).
-    private static func scanVisibleWindows(ownProcessID: pid_t) -> [(windowID: UInt64, rect: CGRect)] {
+    /// Reads visible normal-layer app windows once using CoreGraphics (requires zero permissions).
+    static func scanVisibleWindowsSnapshot(ownProcessID: pid_t) -> [VisibleWindowInfo] {
         let options: CGWindowListOption = [.optionOnScreenOnly, .excludeDesktopElements]
         guard let infoList = CGWindowListCopyWindowInfo(options, kCGNullWindowID) as? [[String: Any]] else {
             return []
         }
 
-        var items: [(windowID: UInt64, rect: CGRect)] = []
+        var items: [VisibleWindowInfo] = []
+        items.reserveCapacity(24)
         for info in infoList {
             guard let layer = info[kCGWindowLayer as String] as? Int, layer == 0 else {
                 continue
@@ -255,8 +323,8 @@ enum DesktopObstacleScanner {
             if let pid = info[kCGWindowOwnerPID as String] as? pid_t, pid == ownProcessID {
                 continue
             }
-            if let owner = info[kCGWindowOwnerName as String] as? String,
-               owner == "Window Server" || owner == "Dock" || owner == "Control Center" || owner == "Notification Center" {
+            let owner = (info[kCGWindowOwnerName as String] as? String) ?? ""
+            if ignoredOwners.contains(owner) {
                 continue
             }
             if let alpha = info[kCGWindowAlpha as String] as? Double, alpha < 0.2 {
@@ -271,13 +339,11 @@ enum DesktopObstacleScanner {
                 continue
             }
             // Skip full-screen backdrop windows (like Finder Desktop window)
-            if rect.origin.y <= 1 && rect.height >= 850 && rect.width >= 1200 {
-                if let owner = info[kCGWindowOwnerName as String] as? String, owner == "Finder" {
-                    continue
-                }
+            if rect.origin.y <= 1 && rect.height >= 850 && rect.width >= 1200 && owner == "Finder" {
+                continue
             }
             let winNum = (info[kCGWindowNumber as String] as? NSNumber)?.uint64Value ?? UInt64(items.count + 1)
-            items.append((windowID: winNum, rect: rect))
+            items.append(VisibleWindowInfo(windowID: winNum, rect: rect, ownerName: owner))
             if items.count >= 24 {
                 break
             }

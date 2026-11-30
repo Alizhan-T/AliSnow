@@ -73,7 +73,16 @@ final class RegressionTests: XCTestCase {
 
     func testWindowCollisionFlagInCompiledKernel() throws {
         guard let device = MTLCreateSystemDefaultDevice() else { throw XCTSkip("Metal device unavailable") }
-        let library = try XCTUnwrap(device.makeDefaultLibrary())
+        let library: MTLLibrary
+        if let defaultLibrary = device.makeDefaultLibrary() {
+            library = defaultLibrary
+        } else if let url = Bundle.main.url(forResource: "SnowShaders", withExtension: "metal") {
+            let source = try String(contentsOf: url, encoding: .utf8)
+            library = try device.makeLibrary(source: source, options: nil)
+        } else {
+            XCTFail("Neither default.metallib nor SnowShaders.metal is available in the app bundle")
+            return
+        }
         let function = try XCTUnwrap(library.makeFunction(name: "updateWeather"))
         let pipeline = try device.makeComputePipelineState(function: function)
         let queue = try XCTUnwrap(device.makeCommandQueue())

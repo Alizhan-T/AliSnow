@@ -1,6 +1,6 @@
 # macOS distribution
 
-Settings checks GitHub Releases on request and opens the release page when an update is available. Users install the new DMG. Optional EdDSA signatures and an appcast are available for external consumers.
+Settings checks GitHub Releases on request (`ReleaseChecker.swift`) and opens the release page when a newer version is available. Users download and install the new DMG (or upgrade via the Homebrew tap).
 
 The app enables Hardened Runtime with an empty entitlement dictionary. Core Graphics supplies window bounds. Optional Finder icon positions require macOS Accessibility consent, which users can revoke in System Settings. Checking for releases contacts api.github.com.
 
@@ -19,4 +19,4 @@ For GitHub Actions, set the repository variable NOTARIZE_RELEASES=true. Configur
 | Variable | NOTARY_KEY_ID | API key ID |
 | Variable | NOTARY_ISSUER | Team API issuer UUID |
 
-Missing credentials or a rejected notarization stop publication when notarization is enabled. Development builds can use ad-hoc signing. The workflow computes checksums and optional Sparkle signatures after stapling. [Apple distribution guide](https://developer.apple.com/documentation/security/notarizing-macos-software-before-distribution)
+Missing credentials or a rejected notarization stop publication when notarization is enabled. Development builds can use ad-hoc signing. The workflow computes SHA-256 checksums after packaging (and stapling when notarization is enabled). [Apple distribution guide](https://developer.apple.com/documentation/security/notarizing-macos-software-before-distribution)

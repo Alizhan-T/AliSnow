@@ -3,9 +3,6 @@
 #
 # Usage:
 #   ./scripts/build-dmg.sh <version> [build-number]
-#
-# Environment (optional):
-#   SPARKLE_PUBLIC_KEY   EdDSA public key written to Info.plist as SUPublicEDKey
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
@@ -21,7 +18,6 @@ semver_to_build() {
   echo $(( 10#${major:-0} * 10000 + 10#${minor:-0} * 100 + 10#${patch:-0} ))
 }
 BUILD_NUMBER="${2:-$(semver_to_build "$VERSION")}"
-SPARKLE_PUBLIC_KEY="${SPARKLE_PUBLIC_KEY:-}"
 
 BUILD_DIR="$ROOT_DIR/build/ReleaseBuild"
 DIST_DIR="$ROOT_DIR/dist"
@@ -40,7 +36,6 @@ xcodebuild \
   ONLY_ACTIVE_ARCH=NO \
   MARKETING_VERSION="$VERSION" \
   CURRENT_PROJECT_VERSION="$BUILD_NUMBER" \
-  SPARKLE_PUBLIC_KEY="$SPARKLE_PUBLIC_KEY" \
   CODE_SIGN_IDENTITY="-" \
   CODE_SIGN_STYLE=Manual \
   DEVELOPMENT_TEAM="" \

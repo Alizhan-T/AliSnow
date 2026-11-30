@@ -100,13 +100,45 @@ enum ComfortPolicy {
     }
 
     @MainActor
-    static func currentEnvironment(date: Date = Date()) -> ComfortEnvironment {
+    static func currentEnvironment(
+        date: Date = Date(),
+        includeDisplayBrightness: Bool = true
+    ) -> ComfortEnvironment {
         let hour = Calendar.current.component(.hour, from: date)
         return ComfortEnvironment(
             hourOfDay: hour,
-            displayBrightness: currentDisplayBrightness(),
+            displayBrightness: includeDisplayBrightness ? currentDisplayBrightness() : nil,
             reduceMotion: NSWorkspace.shared.accessibilityDisplayShouldReduceMotion,
             lowPowerMode: ProcessInfo.processInfo.isLowPowerModeEnabled
         )
+    }
+}
+
+struct OverlayActivityInputs: Equatable, Sendable {
+    var userActive: Bool
+    var screenLocked: Bool = false
+    var displayAsleep: Bool = false
+    var sessionInactive: Bool = false
+    var fullscreenAppCovering: Bool = false
+    var overlayOccluded: Bool = false
+}
+
+enum OverlayActivityPolicy {
+    /// Returns true only when the overlay is enabled by the user and actually visible on an awake, unlocked display.
+    static func shouldRender(_ inputs: OverlayActivityInputs) -> Bool {
+        inputs.userActive
+            && !inputs.screenLocked
+            && !inputs.displayAsleep
+            && !inputs.sessionInactive
+            && !inputs.fullscreenAppCovering
+            && !inputs.overlayOccluded
+    }
+
+    /// Returns true when the app is allowed to keep event monitors or periodic background work alive.
+    static func shouldRunBackgroundWork(_ inputs: OverlayActivityInputs) -> Bool {
+        inputs.userActive
+            && !inputs.screenLocked
+            && !inputs.displayAsleep
+            && !inputs.sessionInactive
     }
 }

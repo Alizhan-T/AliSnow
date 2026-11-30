@@ -112,9 +112,19 @@ flowchart LR
 ```
 
 ### Performance & Efficiency
-- **Pause:** Turning weather off clears the overlay, suspends the Metal view and stops the periodic scanning and comfort timers.
-- **Idle Fast Paths:** Skips obstacle GPU uploads when windows are settled, skips debris compute/render passes when no chunks are airborne, caches Finder icons for 8s, and scans fast (120 ms) only while dragging windows.
-- **Measured Footprint (Apple M2):** **~3.5–4.5% CPU** at 60 FPS (**~2% CPU** at 30 FPS Eco), **~125 MB RAM** (primarily the full-screen transparent `MTKView` drawables).
+- **Zero-Work Idle, Lock, Sleep & Fullscreen Suspension:** Turning weather off, locking the screen, putting the display to sleep, switching user sessions, entering a native macOS Fullscreen Space, or covering the display with a fullscreen app/video pauses `MTKView`, orders out the overlay window, removes the global drag event monitor, and stops all periodic timers.
+- **Zero-Allocation Hot Path & Native Status Bar:** Uses pre-allocated obstacle scratch buffers inside `SnowRenderer.draw(in:)`, skips `smoothAccumulation` when accumulation is disabled, clamps `preferredFramesPerSecond` to the display refresh rate, guards `@Published` writes against unchanged values, and hosts the Menu Bar HUD lazily via `NSStatusItem` + `NSPopover` (avoiding SwiftUI `MenuBarExtra`'s status-item replicant redraw loop and detaching SwiftUI view graphs when closed).
+- **Idle Fast Paths:** Skips obstacle GPU uploads when windows are settled, skips debris compute/render passes when no chunks are airborne, caches Finder icons for 8 s, adds timer coalescing tolerances, and skips IOKit brightness queries when Auto-Comfort is off.
+
+#### Measured Footprint — Before vs After
+
+Measured on **MacBook Air (Apple M2, 8 GB, macOS 27.2.1, Built-in Liquid Retina 2560×1664 @ 2x, 60 Hz)** using Release builds, **Snow** preset at **60% intensity**, 30 one-second samples per scenario via `top -l 31 -s 1 -pid <pid> -stats pid,command,cpu,mem,threads` (the same process sampler used in [scripts/profile-energy.sh](scripts/profile-energy.sh), run without `sudo powermetrics`):
+
+| Scenario | Before (Median / Mean CPU · RAM) | After (Median / Mean CPU · RAM) | Improvement |
+| :--- | :--- | :--- | :--- |
+| **Active** (Snow, 60 FPS) | `10.20%` / `9.35%` (peak `12.00%`) · `122 MB` | **`6.20%`** / **`6.27%`** (peak `7.60%`) · `122 MB` | **-39% median CPU** |
+| **Eco** (Snow, 30 FPS) | `8.10%` / `6.85%` (peak `10.10%`) · `92 MB` | **`4.00%`** / **`3.98%`** (peak `4.50%`) · `122 MB` | **-51% median CPU** |
+| **Paused** (weather off) | `0.00%` / `0.73%` (peak `3.20%`) · `51 MB` | **`0.00%`** / **`0.00%`** (peak **`0.00%`**) · **`20 MB`** | **0.00% peak CPU · -61% RAM** |
 
 ---
 
@@ -142,14 +152,14 @@ Install the Metal toolchain component if Xcode requests it. Press **Cmd + R** �
 # Run unit tests (AppSettings, ComfortPolicy, Heightmap, Obstacles, SantaPlow)
 xcodebuild -project AliSnow.xcodeproj -scheme AliSnow -configuration Debug -derivedDataPath build/DerivedData test
 
-# Build Universal Release .app (arm64 + x86_64) & package dist/AliSnow-1.3.2.dmg
-./scripts/build-dmg.sh 1.3.2
+# Build Universal Release .app (arm64 + x86_64) & package dist/AliSnow-1.3.3.dmg
+./scripts/build-dmg.sh 1.3.3
 ```
 
 > **Metal Shader Loading:** AliSnow prefers precompiled `default.metallib` when available and automatically falls back (with per-device caching) to runtime compilation of bundled `SnowShaders.metal`, surfacing any shader or GPU error directly in the Menu Bar HUD and Settings UI.
 
-### Automated GitHub Releases & Sparkle EdDSA
-Version tags trigger [.github/workflows/release.yml](.github/workflows/release.yml). The workflow tests, builds both architectures, signs and packages the DMG, publishes its SHA-256 digest, and can update the external Homebrew tap. Developer ID notarization and external Sparkle feed signing require maintainer credentials. [Distribution configuration](docs/distribution.md) · [Homebrew tap](docs/homebrew-tap/README.md)
+### Automated GitHub Releases
+Version tags trigger [.github/workflows/release.yml](.github/workflows/release.yml). The workflow tests, builds both architectures, signs and packages the DMG, publishes its SHA-256 digest, and can update the external Homebrew tap. Updates are checked on demand via **Settings → General → Check for Updates** (`ReleaseChecker.swift`). Optional Developer ID notarization requires maintainer credentials (`NOTARIZE_RELEASES=true`). [Distribution configuration](docs/distribution.md) · [Homebrew tap](docs/homebrew-tap/README.md)
 
 ---
 
@@ -157,17 +167,17 @@ Version tags trigger [.github/workflows/release.yml](.github/workflows/release.y
 
 ```text
 AliSnow/
-├── AliSnowApp.swift             # Entry point, MenuBarExtra, Settings window, display-preserving overlay manager
+├── AliSnowApp.swift             # Entry point, AppKit status bar host, display-preserving overlay manager
 ├── WeatherPreset.swift          # 7 weather modes, palettes, defaults, persistent AppSettings
-├── ComfortPolicy.swift          # Auto-Comfort rules (Night, Low Brightness, Reduce Motion, Low Power)
+├── ComfortPolicy.swift          # Auto-Comfort & idle/lock/fullscreen suspension policies
 ├── HeightmapModel.swift         # Pure heightmap accumulation/diffusion/brush model
 ├── SantaPlowController.swift    # Santa snowplow state machine & procedural CoreGraphics truck sprite
+├── ReleaseChecker.swift         # On-demand GitHub Releases version check
 ├── MenuBarHUDView.swift         # Alcove-inspired dark glass Menu Bar HUD
 ├── SettingsView.swift           # Native macOS Settings window (General, Surfaces, Performance)
-├── DesktopObstacleTracker.swift # Event-driven scanner, smooth interpolator & avalanche triggers
+├── DesktopObstacleTracker.swift # Event-driven scanner, fullscreen detector, interpolator & avalanches
 ├── SnowRenderer.swift           # Metal pipelines, linear sRGB blending, debris physics & shader diagnostics
 ├── SnowShaders.metal            # 15 GPU kernels/shaders (6-arm crystals, fluff, carving, debris & Santa)
-├── Info.plist                   # Sparkle SUFeedURL & SUPublicEDKey configuration
 └── Assets.xcassets              # Squircle macOS AppIcon & accent color
 AliSnowTests/
 └── AliSnowLogicTests.swift      # Unit tests for settings, comfort, geometry, drifts & Santa
