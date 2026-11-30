@@ -48,7 +48,8 @@
 ## Interactive Physics & Santa's Snowplow
 
 <div align="center">
-  <img src="docs/images/santa-snowplow.png" alt="Santa Snowplow Truck" width="320" />
+  <img src="docs/images/snowplow-preview.gif" alt="Animated illustration of falling snow and Santa’s plow clearing a drift" width="496" />
+  <p>Animated preview using the project’s snowplow sprite.</p>
 </div>
 
 - **Continuous Cursor Snow Carving:** Sweep your cursor across bottom snowdrifts or window/folder snow caps — carving runs along the continuous `[prevMouse, mouse]` motion segment so even a fast swipe cuts a clean trench in one pass and kicks up a directional plume of snow clumps & powder.
@@ -81,23 +82,13 @@ Designed to look sharp without fatiguing your eyes during long coding or reading
 
 ### Step 3 — Allow First Launch (Gatekeeper)
 
-> **Why does macOS show a warning on first launch?**
-> AliSnow is a free, open-source indie project signed with a local **ad-hoc signature** (`codesign --force --deep --sign -`) rather than a paid Apple Developer Program (\$99/year) notarization certificate. Every line of source code is public right here in this repository — you can inspect everything or build it yourself with Xcode.
-
-1. Launch **AliSnow** once. macOS will show a Gatekeeper dialog — click **Done** (*Готово*).
-2. Open **System Settings → Privacy & Security** (*Системные настройки → Конфиденциальность и безопасность*).
-3. Scroll down to the Security section, click **Open Anyway** (*«Всё равно открыть»*) next to **AliSnow**, and confirm with Touch ID or your password.
-4. **Alternative (Terminal one-liner):** If the button doesn't appear, clear the quarantine attribute directly:
-   ```bash
-   xattr -dr com.apple.quarantine /Applications/AliSnow.app
-   open /Applications/AliSnow.app
-   ```
+Check the release notes for the signing status of your download. Version 1.3.2 is ad-hoc signed. If you trust this build, launch it once, open **System Settings → Privacy & Security**, and use **Open Anyway** for AliSnow. Developer ID builds can be notarized with the [release signing workflow](docs/distribution.md).
 
 ### Step 4 — Optional: Finder Desktop Folders
 Snow caps on **open application windows** and **bottom snowdrifts** work immediately with **zero permissions**. If you also want snow to rest on your **Finder desktop folders**, open **Menu Bar → Settings → Surfaces** and click **Request Permission** to enable Accessibility for AliSnow.
 
 ### Optional: Install via Personal Homebrew Tap
-See [docs/homebrew-tap/README.md](docs/homebrew-tap/README.md) for the Cask formula (`docs/homebrew-tap/Casks/alisnow.rb`) and tap setup instructions.
+See the [tap setup and installation guide](docs/homebrew-tap/README.md). The bundled cask includes the verified digest for version 1.3.2.
 
 ---
 
@@ -121,11 +112,15 @@ flowchart LR
 ```
 
 ### Performance & Efficiency
-- **Idle-Zero Pause:** Turning snow off renders one transparent clear frame and suspends `MTKView` (`0% CPU / 0% GPU`).
+- **Pause:** Turning weather off clears the overlay, suspends the Metal view and stops the periodic scanning and comfort timers.
 - **Idle Fast Paths:** Skips obstacle GPU uploads when windows are settled, skips debris compute/render passes when no chunks are airborne, caches Finder icons for 8s, and scans fast (120 ms) only while dragging windows.
 - **Measured Footprint (Apple M2):** **~3.5–4.5% CPU** at 60 FPS (**~2% CPU** at 30 FPS Eco), **~125 MB RAM** (primarily the full-screen transparent `MTKView` drawables).
 
 ---
+
+## Settings and updates in the development version
+
+AliSnow remembers the last intensity and wind for each weather mode. In Settings, use **Reset This Weather Preset** to restore its defaults. Choose **Check for Updates** to compare your installed version to the newest stable GitHub release. The menu and settings are available in English and Russian.
 
 ## Build from Source & Tests
 
@@ -140,7 +135,7 @@ git clone https://github.com/Alizhan-T/AliSnow.git
 cd AliSnow
 open AliSnow.xcodeproj
 ```
-Press **Cmd + R** — your desktop atmosphere starts immediately and the live weather icon appears in the Menu Bar.
+Install the Metal toolchain component if Xcode requests it. Press **Cmd + R** — your desktop atmosphere starts immediately and the live weather icon appears in the Menu Bar.
 
 ### Build, Test & Package via Terminal
 ```bash
@@ -154,7 +149,7 @@ xcodebuild -project AliSnow.xcodeproj -scheme AliSnow -configuration Debug -deri
 > **Metal Shader Loading:** AliSnow prefers precompiled `default.metallib` when available and automatically falls back (with per-device caching) to runtime compilation of bundled `SnowShaders.metal`, surfacing any shader or GPU error directly in the Menu Bar HUD and Settings UI.
 
 ### Automated GitHub Releases & Sparkle EdDSA
-Pushing any `v*` tag (`git tag -a v1.3.2 -m "AliSnow v1.3.2" && git push origin v1.3.2`) triggers [`.github/workflows/release.yml`](.github/workflows/release.yml): runs unit tests, builds a Universal ad-hoc signed `.app`, packages `AliSnow-<version>.dmg` + `SHA256SUMS.txt`, optionally signs with Sparkle EdDSA (`SPARKLE_PRIVATE_KEY` secret + `SPARKLE_PUBLIC_KEY` variable → `appcast.xml`), and publishes a GitHub Release with changelog and first-launch instructions.
+Version tags trigger [.github/workflows/release.yml](.github/workflows/release.yml). The workflow tests, builds both architectures, signs and packages the DMG, publishes its SHA-256 digest, and can update the external Homebrew tap. Developer ID notarization and external Sparkle feed signing require maintainer credentials. [Distribution configuration](docs/distribution.md) · [Homebrew tap](docs/homebrew-tap/README.md)
 
 ---
 
@@ -175,10 +170,14 @@ AliSnow/
 ├── Info.plist                   # Sparkle SUFeedURL & SUPublicEDKey configuration
 └── Assets.xcassets              # Squircle macOS AppIcon & accent color
 AliSnowTests/
-└── AliSnowLogicTests.swift      # 9 XCTest unit tests covering settings, comfort, heightmap, obstacles & Santa
+└── AliSnowLogicTests.swift      # Unit tests for settings, comfort, geometry, drifts & Santa
 docs/
 ├── images/                      # README hero banner, weather grid, app icon & Santa sprite
 └── homebrew-tap/                # Personal Homebrew Cask formula & tap guide
 scripts/
 └── build-dmg.sh                 # Universal Release builder, ad-hoc signer & DMG packager
 ```
+
+## Project resources
+
+[Changelog](CHANGELOG.md) · [Contributing](CONTRIBUTING.md) · [Security reporting](SECURITY.md) · [Performance measurements](docs/performance.md) · [Apache License 2.0](LICENSE)

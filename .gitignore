@@ -5,3 +5,24 @@ DerivedData/
 build/
 .build/
 dist/
+
+# Xcode user state, reports and local build products
+*.xccheckout
+*.xcscmblueprint
+*.xcresult
+*.xcarchive
+*.dSYM/
+*.dSYM.zip
+*.trace/
+*.dmg
+*.pkg
+*.swp
+*~
+.swiftpm/xcode/
+
+# Local signing material
+*.p12
+*.p8
+*.keychain-db
+.env
+.env.local

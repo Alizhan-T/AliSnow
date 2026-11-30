@@ -1,0 +1,23 @@
+name: Bug report
+description: Report an unexpected result in AliSnow.
+body:
+  - type: input
+    id: version
+    attributes: {label: AliSnow version and installation method, placeholder: "1.3.2, GitHub DMG"}
+    validations: {required: true}
+  - type: input
+    id: macos
+    attributes: {label: macOS version, placeholder: "macOS 15.6"}
+    validations: {required: true}
+  - type: dropdown
+    id: chip
+    attributes: {label: Processor, options: [Apple Silicon, Intel]}
+    validations: {required: true}
+  - type: textarea
+    id: displays
+    attributes: {label: Displays, description: "Count, resolution, scaling, refresh rate and arrangement."}
+    validations: {required: true}
+  - type: textarea
+    id: behavior
+    attributes: {label: Steps and results, description: "Include the weather mode, relevant settings, expected result and observed result."}
+    validations: {required: true}

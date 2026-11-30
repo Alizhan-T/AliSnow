@@ -35,25 +35,25 @@ enum WeatherMode: String, CaseIterable, Identifiable, Codable {
 
     var title: String {
         switch self {
-        case .snow: return "Snow"
-        case .blizzard: return "Blizzard"
-        case .rain: return "Rain"
-        case .storm: return "Storm"
-        case .sakura: return "Sakura"
-        case .autumn: return "Autumn"
-        case .fireflies: return "Fireflies"
+        case .snow: return String(localized: "Snow")
+        case .blizzard: return String(localized: "Blizzard")
+        case .rain: return String(localized: "Rain")
+        case .storm: return String(localized: "Storm")
+        case .sakura: return String(localized: "Sakura")
+        case .autumn: return String(localized: "Autumn")
+        case .fireflies: return String(localized: "Fireflies")
         }
     }
 
     var subtitle: String {
         switch self {
-        case .snow: return "Cozy snowfall & drifts"
-        case .blizzard: return "Heavy wind gusts"
-        case .rain: return "Umbrella cursor & splashes"
-        case .storm: return "Downpour & lightning"
-        case .sakura: return "Floating cherry petals"
-        case .autumn: return "Warm falling leaves"
-        case .fireflies: return "Dreamy night glow"
+        case .snow: return String(localized: "Cozy snowfall & drifts")
+        case .blizzard: return String(localized: "Heavy wind gusts")
+        case .rain: return String(localized: "Umbrella cursor & splashes")
+        case .storm: return String(localized: "Downpour & lightning")
+        case .sakura: return String(localized: "Floating cherry petals")
+        case .autumn: return String(localized: "Warm falling leaves")
+        case .fireflies: return String(localized: "Dreamy night glow")
         }
     }
 
@@ -242,13 +242,33 @@ final class AppSettings: ObservableObject {
     }
 
     func selectMode(_ mode: WeatherMode) {
+        guard mode != weatherMode else { return }
+        defaults.set([intensity, windStrength], forKey: presetKey(weatherMode))
+        let preset = defaults.array(forKey: presetKey(mode)) as? [Double]
         weatherMode = mode
-        intensity = mode.defaultIntensity
-        windStrength = mode.defaultWind
+        if let preset, preset.count == 2 {
+            intensity = preset[0]
+            windStrength = preset[1]
+        } else {
+            resetCurrentPreset()
+        }
+    }
+
+    private func presetKey(_ mode: WeatherMode) -> String {
+        "AliSnow.preset.\(mode.rawValue)"
+    }
+
+    func resetCurrentPreset() {
+        intensity = weatherMode.defaultIntensity
+        windStrength = weatherMode.defaultWind
     }
 
     func resetDefaults() {
-        selectMode(.snow)
+        for mode in WeatherMode.allCases {
+            defaults.removeObject(forKey: presetKey(mode))
+        }
+        weatherMode = .snow
+        resetCurrentPreset()
         isActive = true
         cursorInteraction = true
         accumulationEnabled = true

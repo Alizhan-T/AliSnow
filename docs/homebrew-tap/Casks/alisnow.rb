@@ -1,27 +1,17 @@
 cask "alisnow" do
-  version "1.2.0"
-  sha256 "REPLACE_WITH_SHA256_FROM_RELEASE_SHA256SUMS"
+  version "1.3.2"
+  sha256 "d6aabb656f884a046b8c9be03108899de5c37fa35711c0bed13826760c1bef31"
 
   url "https://github.com/Alizhan-T/AliSnow/releases/download/v#{version}/AliSnow-#{version}.dmg"
   name "AliSnow"
-  desc "Native macOS Metal atmospheric weather overlay with Menu Bar HUD"
+  desc "Desktop weather and snow physics for macOS"
   homepage "https://github.com/Alizhan-T/AliSnow"
 
   depends_on macos: ">= :sonoma"
-
   app "AliSnow.app"
 
   zap trash: [
-    "~/Library/Preferences/com.alisnow.AliSnow.plist",
     "~/Library/Caches/com.alisnow.AliSnow",
+    "~/Library/Preferences/com.alisnow.AliSnow.plist",
   ]
-
-  caveats <<~EOS
-    AliSnow is ad-hoc signed and not notarized by Apple (open-source project without a paid Apple Developer Program membership).
-
-    If macOS blocks the first launch:
-      1. Open System Settings -> Privacy & Security and click "Open Anyway" next to AliSnow.
-      2. Or remove the quarantine attribute in Terminal:
-           xattr -dr com.apple.quarantine /Applications/AliSnow.app
-  EOS
 end

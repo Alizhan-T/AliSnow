@@ -66,6 +66,7 @@ struct WeatherUniforms {
     float santaActive;          // 1.0 when Santa snowplow is driving across bottom
     float santaCenterX;         // Pixel X center of Santa's snowplow truck
     float santaDirection;       // +1.0 right, -1.0 left
+    uint windowTopsEnabled;
     uint debrisCount;
     uint particleCount;
     uint weatherMode;
@@ -358,6 +359,7 @@ kernel void updateWeather(
     if (u.accumulationEnabled > 0.5 && mode != MODE_FIREFLIES && u.obstacleCount > 0 && p.velocity.y > 0.0) {
         float hitThreshold = (mode == MODE_RAIN || mode == MODE_STORM) ? 24.0 * s : 12.0 * s;
         for (uint i = 0; i < u.obstacleCount; i++) {
+            if (u.windowTopsEnabled == 0 && obstacles[i].kind < 0.5) continue;
             float4 b = obstacles[i].bounds;
             if (p.position.x >= b.x && p.position.x <= (b.x + b.z)) {
                 float topY = b.y;
@@ -517,6 +519,11 @@ kernel void smoothAccumulation(
     }
 
     if (id < u.obstacleCount) {
+        if (u.windowTopsEnabled == 0 && obstacles[id].kind < 0.5) {
+            atomic_store_explicit(&obstacleCaps[id], 0u, memory_order_relaxed);
+            smoothedCaps[id] = 0.0;
+            return;
+        }
         uint raw = atomic_load_explicit(&obstacleCaps[id], memory_order_relaxed);
         float cap = min(float(raw) / FIXED_SCALE, 1.0);
 
@@ -592,6 +599,7 @@ kernel void updateDebris(
     if (d.canRedeposit > 0.5 && d.velocity.y > 0.0 && u.accumulationEnabled > 0.5) {
         for (uint i = 0; i < u.obstacleCount; i++) {
             if (obstacles[i].weight < 0.5) continue;
+            if (u.windowTopsEnabled == 0 && obstacles[i].kind < 0.5) continue;
             float4 b = obstacles[i].bounds;
             if (d.position.x >= b.x && d.position.x <= (b.x + b.z)) {
                 float topY = b.y;
@@ -973,7 +981,7 @@ vertex ObstacleCapOut obstacleCapVertex(
     };
 
     ObstacleRect obs = obstacles[iid];
-    float capFullness = smoothedCaps[iid];
+    float capFullness = (obs.kind < 0.5 && u.windowTopsEnabled == 0) ? 0.0 : smoothedCaps[iid];
     float2 uv = corners[vid];
     float s = max(u.backingScale, 1.0);
 
