@@ -152,8 +152,8 @@ Install the Metal toolchain component if Xcode requests it. Press **Cmd + R** â€
 # Run unit tests (AppSettings, ComfortPolicy, Heightmap, Obstacles, SantaPlow)
 xcodebuild -project AliSnow.xcodeproj -scheme AliSnow -configuration Debug -derivedDataPath build/DerivedData test
 
-# Build Universal Release .app (arm64 + x86_64) & package dist/AliSnow-1.3.2.dmg
-./scripts/build-dmg.sh 1.3.2
+# Build Universal Release .app (arm64 + x86_64) & package dist/AliSnow-1.3.3.dmg
+./scripts/build-dmg.sh 1.3.3
 ```
 
 > **Metal Shader Loading:** AliSnow prefers precompiled `default.metallib` when available and automatically falls back (with per-device caching) to runtime compilation of bundled `SnowShaders.metal`, surfacing any shader or GPU error directly in the Menu Bar HUD and Settings UI.
