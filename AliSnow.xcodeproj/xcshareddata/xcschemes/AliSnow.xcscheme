@@ -43,7 +43,7 @@
             buildForAnalyzing = "NO">
             <BuildableReference
                BuildableIdentifier = "primary"
-               BlueprintIdentifier = "A11500000000000000000009"
+               BlueprintIdentifier = "10082566BE762A38A9F7F484"
                BuildableName = "AliSnowUITests.xctest"
                BlueprintName = "AliSnowUITests"
                ReferencedContainer = "container:AliSnow.xcodeproj">
@@ -83,7 +83,7 @@
             parallelizable = "NO">
             <BuildableReference
                BuildableIdentifier = "primary"
-               BlueprintIdentifier = "A11500000000000000000009"
+               BlueprintIdentifier = "10082566BE762A38A9F7F484"
                BuildableName = "AliSnowUITests.xctest"
                BlueprintName = "AliSnowUITests"
                ReferencedContainer = "container:AliSnow.xcodeproj">

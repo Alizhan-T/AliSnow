@@ -260,11 +260,98 @@ final class AliSnowLogicTests: XCTestCase {
         XCTAssertEqual(img?.height, 256)
     }
 
-    // MARK: - Native Pixel Size Tests
+    // MARK: - Native Pixel Size & Idle Policy Tests
 
     func testNativePixelSizeMatchesDPI() {
         let logical = CGSize(width: 1512, height: 982)
         XCTAssertEqual(SnowRenderer.nativePixelSize(boundsSize: logical, backingScale: 1.0), CGSize(width: 1512, height: 982))
         XCTAssertEqual(SnowRenderer.nativePixelSize(boundsSize: logical, backingScale: 2.0), CGSize(width: 3024, height: 1964))
+    }
+
+    func testOverlayActivityPolicySuspendsWhenIdleLockedAsleepOrFullscreen() {
+        let active = OverlayActivityInputs(userActive: true)
+        XCTAssertTrue(OverlayActivityPolicy.shouldRender(active))
+        XCTAssertTrue(OverlayActivityPolicy.shouldRunBackgroundWork(active))
+
+        let paused = OverlayActivityInputs(userActive: false)
+        XCTAssertFalse(OverlayActivityPolicy.shouldRender(paused))
+        XCTAssertFalse(OverlayActivityPolicy.shouldRunBackgroundWork(paused))
+
+        let locked = OverlayActivityInputs(userActive: true, screenLocked: true)
+        XCTAssertFalse(OverlayActivityPolicy.shouldRender(locked))
+        XCTAssertFalse(OverlayActivityPolicy.shouldRunBackgroundWork(locked))
+
+        let asleep = OverlayActivityInputs(userActive: true, displayAsleep: true)
+        XCTAssertFalse(OverlayActivityPolicy.shouldRender(asleep))
+        XCTAssertFalse(OverlayActivityPolicy.shouldRunBackgroundWork(asleep))
+
+        let resigned = OverlayActivityInputs(userActive: true, sessionInactive: true)
+        XCTAssertFalse(OverlayActivityPolicy.shouldRender(resigned))
+        XCTAssertFalse(OverlayActivityPolicy.shouldRunBackgroundWork(resigned))
+
+        let fullscreen = OverlayActivityInputs(userActive: true, fullscreenAppCovering: true)
+        XCTAssertFalse(OverlayActivityPolicy.shouldRender(fullscreen))
+        XCTAssertTrue(OverlayActivityPolicy.shouldRunBackgroundWork(fullscreen))
+
+        let occluded = OverlayActivityInputs(userActive: true, overlayOccluded: true)
+        XCTAssertFalse(OverlayActivityPolicy.shouldRender(occluded))
+        XCTAssertTrue(OverlayActivityPolicy.shouldRunBackgroundWork(occluded))
+    }
+
+    func testFullscreenWindowDetectionDistinguishesMaximizedAndFinder() {
+        let screen = CGRect(x: 0, y: 0, width: 1440, height: 900)
+
+        // Regular maximized window sits below the menu bar (y >= 25) -> NOT fullscreen
+        let maximizedBrowser = VisibleWindowInfo(
+            windowID: 1,
+            rect: CGRect(x: 0, y: 32, width: 1440, height: 868),
+            ownerName: "Safari"
+        )
+        XCTAssertFalse(DesktopObstacleScanner.isScreenCoveredByFullscreenWindow(windows: [maximizedBrowser], screenQuartzRect: screen))
+
+        // Finder desktop backdrop covering full screen -> NOT a fullscreen app
+        let finderBackdrop = VisibleWindowInfo(
+            windowID: 2,
+            rect: CGRect(x: 0, y: 0, width: 1440, height: 900),
+            ownerName: "Finder"
+        )
+        XCTAssertFalse(DesktopObstacleScanner.isScreenCoveredByFullscreenWindow(windows: [finderBackdrop], screenQuartzRect: screen))
+
+        // True fullscreen app (covers menu bar and full screen bounds) -> fullscreen
+        let fullscreenPlayer = VisibleWindowInfo(
+            windowID: 3,
+            rect: CGRect(x: 0, y: 0, width: 1440, height: 900),
+            ownerName: "QuickTime Player"
+        )
+        XCTAssertTrue(DesktopObstacleScanner.isScreenCoveredByFullscreenWindow(windows: [fullscreenPlayer], screenQuartzRect: screen))
+
+        // Fullscreen app on a different display -> does not affect primary screen
+        let otherDisplayApp = VisibleWindowInfo(
+            windowID: 4,
+            rect: CGRect(x: 1440, y: 0, width: 1920, height: 1080),
+            ownerName: "Keynote"
+        )
+        XCTAssertFalse(DesktopObstacleScanner.isScreenCoveredByFullscreenWindow(windows: [otherDisplayApp], screenQuartzRect: screen))
+    }
+
+    func testEffectiveFPSClampsToDisplayRefreshAndLowPower() {
+        XCTAssertEqual(SnowRenderer.effectiveFPS(requested: 120, lowPowerMode: false, autoThrottleLowPower: true, displayMaxFPS: 60), 60)
+        XCTAssertEqual(SnowRenderer.effectiveFPS(requested: 120, lowPowerMode: false, autoThrottleLowPower: true, displayMaxFPS: 120), 120)
+        XCTAssertEqual(SnowRenderer.effectiveFPS(requested: 60, lowPowerMode: true, autoThrottleLowPower: true, displayMaxFPS: 60), 30)
+        XCTAssertEqual(SnowRenderer.effectiveFPS(requested: 60, lowPowerMode: true, autoThrottleLowPower: false, displayMaxFPS: 60), 60)
+    }
+
+    func testObstacleInterpolatorIdenticalTargetsStaySettled() {
+        var interpolator = ObstacleInterpolator(maxCount: 8)
+        let target = TrackedObstacle(id: 99, rect: ObstacleRect(bounds: SIMD4<Float>(50, 80, 400, 300), kind: 0, weight: 1.0))
+        _ = interpolator.updateTargets([target])
+        for _ in 0..<80 {
+            interpolator.stepInPlace(deltaTime: 1.0 / 60.0)
+        }
+        XCTAssertTrue(interpolator.isSettled)
+
+        let events = interpolator.updateTargets([target])
+        XCTAssertTrue(events.isEmpty)
+        XCTAssertTrue(interpolator.isSettled)
     }
 }

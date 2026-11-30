@@ -12,6 +12,15 @@ final class SnowOverlayManager: ObservableObject {
         let renderer: SnowRenderer
     }
 
+    private struct ScanConfigSnapshot: Equatable {
+        let isActive: Bool
+        let weatherMode: WeatherMode
+        let accumulationEnabled: Bool
+        let desktopFoldersEnabled: Bool
+        let windowTopsEnabled: Bool
+        let readingFocusEnabled: Bool
+    }
+
     @Published private(set) var trackedObstacleCount: Int = 0
     @Published private(set) var activeParticleCount: Int = 0
     @Published private(set) var activeComfortReasons: [String] = []
@@ -23,9 +32,11 @@ final class SnowOverlayManager: ObservableObject {
     private let scanQueue = DispatchQueue(label: "com.alisnow.obstacle-scanner", qos: .utility)
     private var overlaysByDisplay: [CGDirectDisplayID: DisplayOverlay] = [:]
     private var cancellables: Set<AnyCancellable> = []
+    private var distributedObservers: [NSObjectProtocol] = []
     private var idleObstacleTimer: Timer?
     private var dragObstacleTimer: Timer?
     private var comfortTimer: Timer?
+    private var fullscreenCheckTimer: Timer?
     private var isScanInFlight = false
     private var scanRequestedWhileBusy = false
     private var recentWindowDragUntil: Date = .distantPast
@@ -33,11 +44,20 @@ final class SnowOverlayManager: ObservableObject {
     private var cachedFinderIcons: [CGRect] = []
     private var lastFinderScanDate: Date = .distantPast
     private var dragEventMonitor: Any?
+    private var lastScanConfig: ScanConfigSnapshot?
+
+    private var isScreenLocked = false
+    private var isDisplayAsleep = false
+    private var isSessionInactive = false
+    private var fullscreenDisplays: Set<CGDirectDisplayID> = []
+    private var occludedDisplays: Set<CGDirectDisplayID> = []
 
     init(settings: AppSettings) {
         self.settings = settings
+        self.lastScanConfig = currentScanConfig()
         setupOverlays()
         bindSettingsAndSystemEvents()
+        triggerObstacleScanNow()
     }
 
     func clearAccumulation() {
@@ -55,13 +75,71 @@ final class SnowOverlayManager: ObservableObject {
         }
     }
 
+    private func currentScanConfig() -> ScanConfigSnapshot {
+        ScanConfigSnapshot(
+            isActive: settings.isActive,
+            weatherMode: settings.weatherMode,
+            accumulationEnabled: settings.accumulationEnabled,
+            desktopFoldersEnabled: settings.desktopFoldersEnabled,
+            windowTopsEnabled: settings.windowTopsEnabled,
+            readingFocusEnabled: settings.readingFocusEnabled
+        )
+    }
+
+    private var needsObstacleScan: Bool {
+        let needsAccumulationScan = settings.accumulationEnabled
+            && settings.weatherMode.supportsAccumulation
+            && (settings.desktopFoldersEnabled || settings.windowTopsEnabled)
+        return needsAccumulationScan || settings.readingFocusEnabled
+    }
+
+    private func activityInputs(for displayID: CGDirectDisplayID) -> OverlayActivityInputs {
+        OverlayActivityInputs(
+            userActive: settings.isActive,
+            screenLocked: isScreenLocked,
+            displayAsleep: isDisplayAsleep,
+            sessionInactive: isSessionInactive,
+            fullscreenAppCovering: fullscreenDisplays.contains(displayID),
+            overlayOccluded: occludedDisplays.contains(displayID)
+        )
+    }
+
+    private func shouldOrderOutWindow(for displayID: CGDirectDisplayID) -> Bool {
+        !settings.isActive
+            || isScreenLocked
+            || isDisplayAsleep
+            || isSessionInactive
+            || fullscreenDisplays.contains(displayID)
+    }
+
+    private var globalActivityInputs: OverlayActivityInputs {
+        OverlayActivityInputs(
+            userActive: settings.isActive,
+            screenLocked: isScreenLocked,
+            displayAsleep: isDisplayAsleep,
+            sessionInactive: isSessionInactive
+        )
+    }
+
+    private var hasAnyRenderingDisplay: Bool {
+        overlaysByDisplay.keys.contains { displayID in
+            OverlayActivityPolicy.shouldRender(activityInputs(for: displayID))
+        }
+    }
+
     private func bindSettingsAndSystemEvents() {
         settings.objectWillChange
             .receive(on: RunLoop.main)
             .sink { [weak self] _ in
                 Task { @MainActor [weak self] in
-                    self?.applySettings()
-                    self?.triggerObstacleScanNow()
+                    guard let self else { return }
+                    let nextConfig = self.currentScanConfig()
+                    let scanConfigChanged = (nextConfig != self.lastScanConfig)
+                    self.lastScanConfig = nextConfig
+                    self.applySettings()
+                    if scanConfigChanged {
+                        self.triggerObstacleScanNow()
+                    }
                 }
             }
             .store(in: &cancellables)
@@ -81,6 +159,14 @@ final class SnowOverlayManager: ObservableObject {
             }
             .store(in: &cancellables)
 
+        NotificationCenter.default.publisher(for: NSWindow.didChangeOcclusionStateNotification)
+            .receive(on: RunLoop.main)
+            .sink { [weak self] notification in
+                guard let self, let window = notification.object as? NSWindow else { return }
+                self.handleOcclusionChange(for: window)
+            }
+            .store(in: &cancellables)
+
         let workspaceNC = NSWorkspace.shared.notificationCenter
         workspaceNC.publisher(for: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification)
             .receive(on: RunLoop.main)
@@ -89,7 +175,84 @@ final class SnowOverlayManager: ObservableObject {
             }
             .store(in: &cancellables)
 
-        // Event-driven window/space updates so Reading Focus tracks app switching & spaces immediately
+        // Suspend all rendering and timers while displays sleep, system sleeps, or user switches session
+        workspaceNC.publisher(for: NSWorkspace.screensDidSleepNotification)
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in
+                self?.isDisplayAsleep = true
+                self?.applySettings()
+            }
+            .store(in: &cancellables)
+
+        workspaceNC.publisher(for: NSWorkspace.screensDidWakeNotification)
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in
+                self?.isDisplayAsleep = false
+                self?.applySettings()
+                self?.triggerObstacleScanNow()
+            }
+            .store(in: &cancellables)
+
+        workspaceNC.publisher(for: NSWorkspace.willSleepNotification)
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in
+                self?.isDisplayAsleep = true
+                self?.applySettings()
+            }
+            .store(in: &cancellables)
+
+        workspaceNC.publisher(for: NSWorkspace.didWakeNotification)
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in
+                self?.isDisplayAsleep = false
+                self?.applySettings()
+                self?.triggerObstacleScanNow()
+            }
+            .store(in: &cancellables)
+
+        workspaceNC.publisher(for: NSWorkspace.sessionDidResignActiveNotification)
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in
+                self?.isSessionInactive = true
+                self?.applySettings()
+            }
+            .store(in: &cancellables)
+
+        workspaceNC.publisher(for: NSWorkspace.sessionDidBecomeActiveNotification)
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in
+                self?.isSessionInactive = false
+                self?.applySettings()
+                self?.triggerObstacleScanNow()
+            }
+            .store(in: &cancellables)
+
+        // Screen lock / unlock notifications via DistributedNotificationCenter
+        let distNC = DistributedNotificationCenter.default()
+        let lockToken = distNC.addObserver(
+            forName: Notification.Name("com.apple.screenIsLocked"),
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.isScreenLocked = true
+                self?.applySettings()
+            }
+        }
+        let unlockToken = distNC.addObserver(
+            forName: Notification.Name("com.apple.screenIsUnlocked"),
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.isScreenLocked = false
+                self?.applySettings()
+                self?.triggerObstacleScanNow()
+            }
+        }
+        distributedObservers = [lockToken, unlockToken]
+
+        // Event-driven window/space updates so Reading Focus and fullscreen detection react immediately
         let windowChangeEvents: [Notification.Name] = [
             NSWorkspace.didActivateApplicationNotification,
             NSWorkspace.didHideApplicationNotification,
@@ -100,7 +263,10 @@ final class SnowOverlayManager: ObservableObject {
             workspaceNC.publisher(for: name)
                 .receive(on: RunLoop.main)
                 .sink { [weak self] _ in
-                    self?.triggerObstacleScanNow()
+                    guard let self else { return }
+                    guard OverlayActivityPolicy.shouldRunBackgroundWork(self.globalActivityInputs) else { return }
+                    self.refreshOcclusionStates()
+                    self.triggerObstacleScanNow()
                 }
                 .store(in: &cancellables)
         }
@@ -111,13 +277,76 @@ final class SnowOverlayManager: ObservableObject {
                 self?.shutdown()
             }
             .store(in: &cancellables)
+    }
 
+    func shutdown() {
+        stopAllTimersAndMonitors()
+        let distNC = DistributedNotificationCenter.default()
+        for token in distributedObservers {
+            distNC.removeObserver(token)
+        }
+        distributedObservers.removeAll()
+    }
+
+    private func handleOcclusionChange(for window: NSWindow) {
+        guard let displayID = overlaysByDisplay.first(where: { $0.value.window === window })?.key else {
+            return
+        }
+        // Only track OS occlusion while the window is intentionally ordered on-screen
+        if shouldOrderOutWindow(for: displayID) {
+            return
+        }
+        let isVisible = window.occlusionState.contains(.visible)
+        let changed: Bool
+        if isVisible {
+            changed = occludedDisplays.remove(displayID) != nil
+        } else {
+            changed = occludedDisplays.insert(displayID).inserted
+        }
+        if changed {
+            applySettings()
+            if isVisible {
+                triggerObstacleScanNow()
+            }
+        }
+    }
+
+    private func refreshOcclusionStates() {
+        var changed = false
+        for (displayID, overlay) in overlaysByDisplay {
+            if shouldOrderOutWindow(for: displayID) { continue }
+            let isVisible = overlay.window.occlusionState.contains(.visible)
+            if isVisible {
+                if occludedDisplays.remove(displayID) != nil { changed = true }
+            } else {
+                if occludedDisplays.insert(displayID).inserted { changed = true }
+            }
+        }
+        if changed {
+            applySettings()
+        }
+    }
+
+    private func stopAllTimersAndMonitors() {
+        idleObstacleTimer?.invalidate()
+        idleObstacleTimer = nil
+        dragObstacleTimer?.invalidate()
+        dragObstacleTimer = nil
+        comfortTimer?.invalidate()
+        comfortTimer = nil
+        fullscreenCheckTimer?.invalidate()
+        fullscreenCheckTimer = nil
+        removeDragEventMonitor()
+    }
+
+    private func installDragEventMonitorIfNeeded() {
+        guard dragEventMonitor == nil else { return }
         // Passive global drag monitor accelerates obstacle scanning ONLY while dragging a window (throttled to ~10 Hz)
         dragEventMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDragged, .leftMouseUp]) { [weak self] event in
             let now = CACurrentMediaTime()
             let isMouseUp = (event.type == .leftMouseUp)
             Task { @MainActor [weak self] in
-                guard let self, self.settings.isActive else { return }
+                guard let self, self.hasAnyRenderingDisplay, self.needsObstacleScan else { return }
                 if isMouseUp {
                     self.recentWindowDragUntil = Date().addingTimeInterval(0.35)
                     self.lastFinderScanDate = .distantPast
@@ -133,53 +362,82 @@ final class SnowOverlayManager: ObservableObject {
         }
     }
 
-    private func shutdown() {
-        idleObstacleTimer?.invalidate()
-        idleObstacleTimer = nil
-        dragObstacleTimer?.invalidate()
-        dragObstacleTimer = nil
-        comfortTimer?.invalidate()
-        comfortTimer = nil
+    private func removeDragEventMonitor() {
         if let monitor = dragEventMonitor {
             NSEvent.removeMonitor(monitor)
             dragEventMonitor = nil
         }
     }
 
-    private func syncTimers() {
-        guard settings.isActive else {
+    private func syncTimersAndMonitors() {
+        let backgroundAllowed = OverlayActivityPolicy.shouldRunBackgroundWork(globalActivityInputs)
+        guard backgroundAllowed else {
+            stopAllTimersAndMonitors()
+            return
+        }
+
+        let renderingActive = hasAnyRenderingDisplay
+        let shouldScanObstacles = renderingActive && needsObstacleScan
+
+        if shouldScanObstacles {
+            installDragEventMonitorIfNeeded()
+            if idleObstacleTimer == nil {
+                // Low-frequency fallback window check with tolerance for macOS timer coalescing
+                let timer = Timer.scheduledTimer(withTimeInterval: 2.0, repeats: true) { [weak self] _ in
+                    Task { @MainActor [weak self] in
+                        self?.triggerObstacleScanNow()
+                    }
+                }
+                timer.tolerance = 0.5
+                idleObstacleTimer = timer
+            }
+        } else {
             idleObstacleTimer?.invalidate()
             idleObstacleTimer = nil
             dragObstacleTimer?.invalidate()
             dragObstacleTimer = nil
-            comfortTimer?.invalidate()
-            comfortTimer = nil
-            return
-        }
-        guard idleObstacleTimer == nil else { return }
-        // Low-frequency idle window check (1.5s) — real-time updates happen via NSWorkspace notifications & drag timer
-        idleObstacleTimer?.invalidate()
-        idleObstacleTimer = Timer.scheduledTimer(withTimeInterval: 1.5, repeats: true) { [weak self] _ in
-            Task { @MainActor [weak self] in
-                self?.triggerObstacleScanNow()
-            }
+            removeDragEventMonitor()
         }
 
-        // Re-evaluate night schedule & display brightness every 30 seconds
-        comfortTimer?.invalidate()
-        comfortTimer = Timer.scheduledTimer(withTimeInterval: 30.0, repeats: true) { [weak self] _ in
-            Task { @MainActor [weak self] in
-                self?.applySettings()
+        // Only poll for comfort changes when actively rendering AND Auto-Comfort is turned on
+        if renderingActive && settings.autoComfortEnabled {
+            if comfortTimer == nil {
+                let timer = Timer.scheduledTimer(withTimeInterval: 30.0, repeats: true) { [weak self] _ in
+                    Task { @MainActor [weak self] in
+                        self?.applySettings()
+                    }
+                }
+                timer.tolerance = 10.0
+                comfortTimer = timer
             }
+        } else {
+            comfortTimer?.invalidate()
+            comfortTimer = nil
+        }
+
+        // When a borderless fullscreen app suppresses a display on a Desktop space, check periodically so exiting fullscreen resumes snow
+        if !fullscreenDisplays.isEmpty && idleObstacleTimer == nil {
+            if fullscreenCheckTimer == nil {
+                let timer = Timer.scheduledTimer(withTimeInterval: 2.5, repeats: true) { [weak self] _ in
+                    Task { @MainActor [weak self] in
+                        self?.triggerObstacleScanNow()
+                    }
+                }
+                timer.tolerance = 0.8
+                fullscreenCheckTimer = timer
+            }
+        } else {
+            fullscreenCheckTimer?.invalidate()
+            fullscreenCheckTimer = nil
         }
     }
 
     private func ensureDragTimerRunning() {
         guard dragObstacleTimer == nil else { return }
-        dragObstacleTimer = Timer.scheduledTimer(withTimeInterval: 0.12, repeats: true) { [weak self] _ in
+        let timer = Timer.scheduledTimer(withTimeInterval: 0.12, repeats: true) { [weak self] _ in
             Task { @MainActor [weak self] in
                 guard let self else { return }
-                if Date() > self.recentWindowDragUntil {
+                if Date() > self.recentWindowDragUntil || !self.hasAnyRenderingDisplay {
                     self.dragObstacleTimer?.invalidate()
                     self.dragObstacleTimer = nil
                     return
@@ -187,6 +445,8 @@ final class SnowOverlayManager: ObservableObject {
                 self.triggerObstacleScanNow()
             }
         }
+        timer.tolerance = 0.02
+        dragObstacleTimer = timer
     }
 
     /// Reconciles overlay windows per CGDirectDisplayID so accumulated snowdrifts are preserved
@@ -203,8 +463,13 @@ final class SnowOverlayManager: ObservableObject {
                 existing.window.setFrame(screen.frame, display: true)
                 existing.mtkView.frame = CGRect(origin: .zero, size: screen.frame.size)
                 existing.renderer.syncNativeDrawableSize(for: screen)
-                existing.window.level = resolvedWindowLevel()
-                existing.window.orderFrontRegardless()
+                let level = resolvedWindowLevel()
+                if existing.window.level != level {
+                    existing.window.level = level
+                }
+                if !shouldOrderOutWindow(for: displayID) {
+                    existing.window.orderFrontRegardless()
+                }
                 continue
             }
 
@@ -221,9 +486,9 @@ final class SnowOverlayManager: ObservableObject {
             window.hasShadow = false
             window.ignoresMouseEvents = true
             window.level = resolvedWindowLevel()
+            // Exclude .fullScreenAuxiliary so macOS automatically keeps native Fullscreen Spaces clean & occluded (0% CPU)
             window.collectionBehavior = [
                 .canJoinAllSpaces,
-                .fullScreenAuxiliary,
                 .stationary,
                 .ignoresCycle
             ]
@@ -238,21 +503,36 @@ final class SnowOverlayManager: ObservableObject {
             do {
                 let renderer = try SnowRenderer(mtkView: mtkView)
                 renderer.syncNativeDrawableSize(for: screen)
+                renderer.onDidPauseAfterClear = { [weak self] in
+                    guard let self, let overlay = self.overlaysByDisplay[displayID] else { return }
+                    if self.shouldOrderOutWindow(for: displayID) && overlay.window.isVisible {
+                        overlay.window.orderOut(nil)
+                    }
+                }
                 window.contentView = mtkView
                 window.setFrame(screen.frame, display: true)
-                window.orderFrontRegardless()
+                if !shouldOrderOutWindow(for: displayID) {
+                    window.orderFrontRegardless()
+                }
                 overlaysByDisplay[displayID] = DisplayOverlay(
                     displayID: displayID,
                     window: window,
                     mtkView: mtkView,
                     renderer: renderer
                 )
-                shaderSourceLabel = renderer.shaderLoadSource.rawValue
-                rendererErrorMessage = nil
+                let nextSource = renderer.shaderLoadSource.rawValue
+                if shaderSourceLabel != nextSource {
+                    shaderSourceLabel = nextSource
+                }
+                if rendererErrorMessage != nil {
+                    rendererErrorMessage = nil
+                }
             } catch {
                 let message = error.localizedDescription
                 NSLog("AliSnow: Renderer initialization failed: \(message)")
-                rendererErrorMessage = message
+                if rendererErrorMessage != message {
+                    rendererErrorMessage = message
+                }
                 window.close()
             }
         }
@@ -260,6 +540,8 @@ final class SnowOverlayManager: ObservableObject {
         // Remove overlays only for displays that were actually disconnected
         let disconnectedIDs = Set(overlaysByDisplay.keys).subtracting(activeDisplayIDs)
         for displayID in disconnectedIDs {
+            fullscreenDisplays.remove(displayID)
+            occludedDisplays.remove(displayID)
             if let removed = overlaysByDisplay.removeValue(forKey: displayID) {
                 removed.window.orderOut(nil)
                 removed.window.close()
@@ -278,15 +560,16 @@ final class SnowOverlayManager: ObservableObject {
 
     private func resolvedWindowLevel() -> NSWindow.Level {
         if settings.overlayAboveWindows {
-            return .statusBar
+            // Sit above normal windows, palettes, modals and Dock while staying below the Menu Bar so NSStatusItem never churns
+            return NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.mainMenuWindow)) - 1)
         }
         return NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.desktopIconWindow)) + 1)
     }
 
     private func applySettings() {
-        syncTimers()
+        syncTimersAndMonitors()
         let level = resolvedWindowLevel()
-        let env = ComfortPolicy.currentEnvironment()
+        let env = ComfortPolicy.currentEnvironment(includeDisplayBrightness: settings.autoComfortEnabled)
         let effectiveComfort = ComfortPolicy.evaluate(
             comfortModeEnabled: settings.comfortModeEnabled,
             userEyeComfort: settings.eyeComfort,
@@ -294,17 +577,27 @@ final class SnowOverlayManager: ObservableObject {
             environment: env
         )
 
-        activeComfortReasons = effectiveComfort.activeReasons
-        effectiveEyeComfort = effectiveComfort.eyeComfort
+        if activeComfortReasons != effectiveComfort.activeReasons {
+            activeComfortReasons = effectiveComfort.activeReasons
+        }
+        if abs(effectiveEyeComfort - effectiveComfort.eyeComfort) > 0.0005 {
+            effectiveEyeComfort = effectiveComfort.eyeComfort
+        }
 
-        for overlay in overlaysByDisplay.values {
+        for (displayID, overlay) in overlaysByDisplay {
+            let shouldRender = OverlayActivityPolicy.shouldRender(activityInputs(for: displayID))
+            let orderOut = shouldOrderOutWindow(for: displayID)
+
             if overlay.window.level != level {
                 overlay.window.level = level
             }
 
+            if !orderOut && !overlay.window.isVisible {
+                overlay.window.orderFrontRegardless()
+            }
+
             let renderer = overlay.renderer
             renderer.weatherMode = settings.weatherMode
-            renderer.isSnowing = settings.isActive
             renderer.cursorInteractionEnabled = settings.cursorInteraction
             renderer.windowTopsEnabled = settings.windowTopsEnabled
             renderer.accumulationEnabled = settings.accumulationEnabled
@@ -318,9 +611,17 @@ final class SnowOverlayManager: ObservableObject {
             renderer.intensity = settings.intensity
             renderer.windStrength = Float(settings.windStrength)
             renderer.updateTargetFPS(settings.targetFPS, autoThrottleLowPower: settings.autoThrottleLowPower)
+            renderer.isSnowing = shouldRender
+
+            if orderOut && !shouldRender && !overlay.window.isVisible {
+                overlay.mtkView.isPaused = true
+            }
         }
 
-        activeParticleCount = overlaysByDisplay.values.first?.renderer.activeParticlesReadout ?? 0
+        let nextParticleCount = overlaysByDisplay.values.first?.renderer.activeParticlesReadout ?? 0
+        if activeParticleCount != nextParticleCount {
+            activeParticleCount = nextParticleCount
+        }
     }
 
     private func triggerObstacleScanNow() {
@@ -329,20 +630,21 @@ final class SnowOverlayManager: ObservableObject {
             return
         }
 
+        let backgroundAllowed = OverlayActivityPolicy.shouldRunBackgroundWork(globalActivityInputs)
+        guard backgroundAllowed else {
+            for overlay in overlaysByDisplay.values {
+                overlay.renderer.updateObstacles([])
+            }
+            if trackedObstacleCount != 0 {
+                trackedObstacleCount = 0
+            }
+            return
+        }
+
         let needsAccumulationScan = settings.accumulationEnabled
             && settings.weatherMode.supportsAccumulation
             && (settings.desktopFoldersEnabled || settings.windowTopsEnabled)
         let needsReadingFocusScan = settings.readingFocusEnabled
-        let shouldScan = settings.isActive && (needsAccumulationScan || needsReadingFocusScan)
-
-        guard shouldScan else {
-            for overlay in overlaysByDisplay.values {
-                overlay.renderer.updateObstacles([])
-            }
-            trackedObstacleCount = 0
-            return
-        }
-
         let includeFolders = needsAccumulationScan && settings.desktopFoldersEnabled
         let includeWindows = (needsAccumulationScan && settings.windowTopsEnabled) || needsReadingFocusScan
         let primaryHeight = NSScreen.screens.first?.frame.height ?? 900
@@ -365,19 +667,38 @@ final class SnowOverlayManager: ObservableObject {
 
         isScanInFlight = true
         scanQueue.async { [weak self] in
+            let visibleWindows = DesktopObstacleScanner.scanVisibleWindowsSnapshot(ownProcessID: ownPID)
             let folderRects: [CGRect] = shouldRefreshFinderIcons
                 ? DesktopObstacleScanner.scanFinderDesktopIcons()
                 : existingFinderIcons
 
-            let scanned: [(CGDirectDisplayID, [TrackedObstacle])] = scanTargets.map { target in
-                let rects = DesktopObstacleScanner.scanObstacles(
-                    for: target.snapshot,
-                    includeDesktopFolders: includeFolders,
-                    includeWindowTops: includeWindows,
-                    ownProcessID: ownPID,
-                    cachedFolderRects: folderRects
-                )
-                return (target.displayID, rects)
+            var nextFullscreenDisplays: Set<CGDirectDisplayID> = []
+            var scanned: [(CGDirectDisplayID, [TrackedObstacle])] = []
+            scanned.reserveCapacity(scanTargets.count)
+
+            for target in scanTargets {
+                if DesktopObstacleScanner.isScreenCoveredByFullscreenWindow(
+                    windows: visibleWindows,
+                    screenQuartzRect: target.snapshot.quartzRect
+                ) {
+                    nextFullscreenDisplays.insert(target.displayID)
+                    scanned.append((target.displayID, []))
+                    continue
+                }
+
+                if includeFolders || includeWindows {
+                    let rects = DesktopObstacleScanner.scanObstacles(
+                        for: target.snapshot,
+                        includeDesktopFolders: includeFolders,
+                        includeWindowTops: includeWindows,
+                        ownProcessID: ownPID,
+                        cachedFolderRects: folderRects,
+                        cachedWindows: visibleWindows
+                    )
+                    scanned.append((target.displayID, rects))
+                } else {
+                    scanned.append((target.displayID, []))
+                }
             }
 
             DispatchQueue.main.async {
@@ -391,46 +712,172 @@ final class SnowOverlayManager: ObservableObject {
                     self.scanRequestedWhileBusy = false
                     self.triggerObstacleScanNow()
                 }
+                guard OverlayActivityPolicy.shouldRunBackgroundWork(self.globalActivityInputs) else {
+                    return
+                }
+
+                let fullscreenChanged = (self.fullscreenDisplays != nextFullscreenDisplays)
+                if fullscreenChanged {
+                    self.fullscreenDisplays = nextFullscreenDisplays
+                    self.applySettings()
+                }
+
                 let canAccumulate = self.settings.accumulationEnabled && self.settings.weatherMode.supportsAccumulation
-                guard self.settings.isActive,
-                      includeFolders == (canAccumulate && self.settings.desktopFoldersEnabled),
+                guard includeFolders == (canAccumulate && self.settings.desktopFoldersEnabled),
                       includeWindows == ((canAccumulate && self.settings.windowTopsEnabled) || self.settings.readingFocusEnabled)
                 else { return }
+
                 var total = 0
                 for (displayID, rects) in scanned {
                     self.overlaysByDisplay[displayID]?.renderer.updateObstacles(rects)
                     total += rects.count
                 }
-                self.trackedObstacleCount = total
+                if self.trackedObstacleCount != total {
+                    self.trackedObstacleCount = total
+                }
             }
         }
     }
 }
 
-@main
-struct AliSnowApp: App {
-    @StateObject private var settings: AppSettings
-    @StateObject private var overlayManager: SnowOverlayManager
+/// Lightweight AppKit status bar & popover host.
+/// Avoids SwiftUI MenuBarExtra's status-item replicant appearance feedback loop and detaches HUD/Settings SwiftUI trees while closed.
+@MainActor
+final class StatusBarController: NSObject, NSPopoverDelegate, NSWindowDelegate {
+    private let settings: AppSettings
+    private let overlayManager: SnowOverlayManager
+    private let statusItem: NSStatusItem
+    private let popover: NSPopover
+    private var settingsWindow: NSWindow?
+    private var cancellables: Set<AnyCancellable> = []
+    private var lastSymbolName: String = ""
 
-    init() {
-        let appSettings = AppSettings()
-        _settings = StateObject(wrappedValue: appSettings)
-        _overlayManager = StateObject(wrappedValue: SnowOverlayManager(settings: appSettings))
+    init(settings: AppSettings, overlayManager: SnowOverlayManager) {
+        self.settings = settings
+        self.overlayManager = overlayManager
+        self.statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+        self.popover = NSPopover()
+        super.init()
+
+        popover.behavior = .transient
+        popover.animates = false
+        popover.appearance = NSAppearance(named: .darkAqua)
+        popover.delegate = self
+
+        if let button = statusItem.button {
+            button.target = self
+            button.action = #selector(togglePopover(_:))
+            button.toolTip = "AliSnow"
+        }
+
+        updateStatusIcon()
+
+        Publishers.CombineLatest(settings.$isActive, settings.$weatherMode)
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _, _ in
+                self?.updateStatusIcon()
+            }
+            .store(in: &cancellables)
     }
 
-    var body: some Scene {
-        MenuBarExtra(
-            "AliSnow",
-            systemImage: settings.isActive ? settings.weatherMode.menuBarSymbol : "snowflake.slash"
-        ) {
-            MenuBarHUDView(settings: settings, overlayManager: overlayManager)
-        }
-        .menuBarExtraStyle(.window)
+    private func updateStatusIcon() {
+        let symbolName = settings.isActive ? settings.weatherMode.menuBarSymbol : "snowflake.slash"
+        guard symbolName != lastSymbolName else { return }
+        lastSymbolName = symbolName
+        guard let button = statusItem.button else { return }
+        let image = NSImage(systemSymbolName: symbolName, accessibilityDescription: "AliSnow")
+        image?.isTemplate = true
+        button.image = image
+    }
 
-        Window("AliSnow Settings", id: "settings") {
-            SettingsView(settings: settings, overlayManager: overlayManager)
+    @objc private func togglePopover(_ sender: Any?) {
+        if popover.isShown {
+            popover.performClose(sender)
+            return
         }
-        .windowResizability(.contentSize)
-        .windowStyle(.hiddenTitleBar)
+        guard let button = statusItem.button else { return }
+        let rootView = MenuBarHUDView(
+            settings: settings,
+            overlayManager: overlayManager,
+            onOpenSettings: { [weak self] in
+                self?.openSettingsWindow()
+            }
+        )
+        let hostingController = NSHostingController(rootView: rootView)
+        popover.contentViewController = hostingController
+        popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
+        popover.contentViewController?.view.window?.makeKey()
+    }
+
+    func popoverDidClose(_ notification: Notification) {
+        // Release the SwiftUI view graph when the HUD is closed so background state changes cost 0 SwiftUI work
+        popover.contentViewController = nil
+    }
+
+    func openSettingsWindow() {
+        if popover.isShown {
+            popover.performClose(nil)
+        }
+        if let existing = settingsWindow {
+            NSApp.activate(ignoringOtherApps: true)
+            existing.makeKeyAndOrderFront(nil)
+            return
+        }
+
+        let hostingController = NSHostingController(
+            rootView: SettingsView(settings: settings, overlayManager: overlayManager)
+        )
+        let window = NSWindow(contentViewController: hostingController)
+        window.title = "AliSnow Settings"
+        window.styleMask = [.titled, .closable, .fullSizeContentView]
+        window.titleVisibility = .hidden
+        window.titlebarAppearsTransparent = true
+        window.isReleasedWhenClosed = false
+        window.appearance = NSAppearance(named: .darkAqua)
+        window.delegate = self
+        window.setFrameAutosaveName("settings")
+        window.center()
+        settingsWindow = window
+
+        NSApp.activate(ignoringOtherApps: true)
+        window.makeKeyAndOrderFront(nil)
+    }
+
+    func windowWillClose(_ notification: Notification) {
+        if let window = notification.object as? NSWindow, window === settingsWindow {
+            settingsWindow?.contentViewController = nil
+            settingsWindow = nil
+        }
+    }
+}
+
+@MainActor
+final class AppDelegate: NSObject, NSApplicationDelegate {
+    private var settings: AppSettings?
+    private var overlayManager: SnowOverlayManager?
+    private var statusBarController: StatusBarController?
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        let appSettings = AppSettings()
+        let manager = SnowOverlayManager(settings: appSettings)
+        let controller = StatusBarController(settings: appSettings, overlayManager: manager)
+        self.settings = appSettings
+        self.overlayManager = manager
+        self.statusBarController = controller
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        overlayManager?.shutdown()
+    }
+}
+
+@main
+struct AliSnowApp: App {
+    @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
+
+    var body: some Scene {
+        Settings {
+            EmptyView()
+        }
     }
 }

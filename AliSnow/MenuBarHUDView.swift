@@ -3,6 +3,7 @@ import SwiftUI
 struct MenuBarHUDView: View {
     @ObservedObject var settings: AppSettings
     @ObservedObject var overlayManager: SnowOverlayManager
+    var onOpenSettings: (() -> Void)?
     @Environment(\.openWindow) private var openWindow
 
     @State private var hoveredMode: WeatherMode?
@@ -456,7 +457,11 @@ struct MenuBarHUDView: View {
     }
 
     private func openSettingsWindow() {
-        NSApp.activate(ignoringOtherApps: true)
-        openWindow(id: "settings")
+        if let onOpenSettings {
+            onOpenSettings()
+        } else {
+            NSApp.activate(ignoringOtherApps: true)
+            openWindow(id: "settings")
+        }
     }
 }
