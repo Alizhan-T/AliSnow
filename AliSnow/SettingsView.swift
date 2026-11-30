@@ -191,9 +191,9 @@ struct SettingsView: View {
                 Toggle("Land on Finder Desktop Folders", isOn: $settings.desktopFoldersEnabled)
                     .disabled(!settings.accumulationEnabled)
                 Divider().opacity(0.25)
-                Toggle("Auto Santa Snowplow (Clears Deep Drifts)", isOn: $settings.autoSantaEnabled)
+                Toggle("Auto Street Vehicle (Clears Deep Drifts)", isOn: $settings.autoSantaEnabled)
                     .disabled(!settings.accumulationEnabled)
-                Text("Santa drives his red snowplow across the bottom edge when drifts build up, or anytime from the Menu Bar HUD.")
+                Text("A weather-themed vehicle (Santa's snowplow, sakura kei truck, leaf sweeper, city taxi, or night camper) drives across the bottom edge when drifts build up, or anytime from the Menu Bar HUD.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -253,7 +253,7 @@ struct SettingsView: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
                 Spacer()
-                Button("Send Santa") {
+                Button(settings.weatherMode.vehicleSendButtonTitle) {
                     overlayManager.summonSanta()
                 }
                 .buttonStyle(.bordered)

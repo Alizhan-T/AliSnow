@@ -253,11 +253,21 @@ final class AliSnowLogicTests: XCTestCase {
         XCTAssertFalse(santa.isActive)
         XCTAssertGreaterThan(santa.cooldownRemaining, 0)
 
-        // Verify procedural sprite renders crisply
-        let img = SantaPlowSprite.renderSpriteImage(width: 512, height: 256)
-        XCTAssertNotNil(img)
-        XCTAssertEqual(img?.width, 512)
-        XCTAssertEqual(img?.height, 256)
+        // Verify every weather mode maps to its themed vehicle and all 5 sprites render crisply
+        XCTAssertEqual(WeatherMode.snow.vehicleKind, .santaSnowplow)
+        XCTAssertEqual(WeatherMode.blizzard.vehicleKind, .santaSnowplow)
+        XCTAssertEqual(WeatherMode.sakura.vehicleKind, .sakuraKeiTruck)
+        XCTAssertEqual(WeatherMode.autumn.vehicleKind, .autumnLeafTruck)
+        XCTAssertEqual(WeatherMode.rain.vehicleKind, .rainTaxi)
+        XCTAssertEqual(WeatherMode.storm.vehicleKind, .rainTaxi)
+        XCTAssertEqual(WeatherMode.fireflies.vehicleKind, .firefliesCamper)
+
+        for kind in WeatherVehicleKind.allCases {
+            let img = SantaPlowSprite.renderSpriteImage(kind: kind, width: 512, height: 256)
+            XCTAssertNotNil(img, "Expected sprite image for \(kind.rawValue)")
+            XCTAssertEqual(img?.width, 512)
+            XCTAssertEqual(img?.height, 256)
+        }
     }
 
     // MARK: - Native Pixel Size & Idle Policy Tests

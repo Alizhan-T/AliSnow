@@ -45,6 +45,17 @@
         }
       }
     },
+    "A weather-themed vehicle (Santa's snowplow, sakura kei truck, leaf sweeper, city taxi, or night camper) drives across the bottom edge when drifts build up, or anytime from the Menu Bar HUD.": {
+      "extractionState": "manual",
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Тематический транспорт (снегоуборщик Санты, кей-трак с сакурой, листвоуборщик, городское такси или ночной кемпер) выезжает внизу экрана при накоплении или по кнопке в меню."
+          }
+        }
+      }
+    },
     "ATMOSPHERE": {
       "extractionState": "manual",
       "localizations": {
@@ -133,6 +144,17 @@
         }
       }
     },
+    "Auto Street Vehicle (Clears Deep Drifts)": {
+      "extractionState": "manual",
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Автовыезд транспорта (уборка глубоких сугробов)"
+          }
+        }
+      }
+    },
     "Auto-Comfort (Night, Low Brightness, Reduce Motion, Low Power)": {
       "extractionState": "manual",
       "localizations": {
@@ -195,6 +217,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "Штиль"
+          }
+        }
+      }
+    },
+    "Camper": {
+      "extractionState": "manual",
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Кемпер"
           }
         }
       }
@@ -470,6 +503,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "Интенсивность"
+          }
+        }
+      }
+    },
+    "Kei Truck": {
+      "extractionState": "manual",
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Кей-трак"
           }
         }
       }
@@ -771,6 +815,28 @@
         }
       }
     },
+    "Send Camper": {
+      "extractionState": "manual",
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Позвать кемпер"
+          }
+        }
+      }
+    },
+    "Send Kei Truck": {
+      "extractionState": "manual",
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Позвать кей-трак"
+          }
+        }
+      }
+    },
     "Send Santa": {
       "extractionState": "manual",
       "localizations": {
@@ -789,6 +855,72 @@
           "stringUnit": {
             "state": "translated",
             "value": "Вызвать снегоуборщик Санты"
+          }
+        }
+      }
+    },
+    "Send Sweeper": {
+      "extractionState": "manual",
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Позвать уборщик"
+          }
+        }
+      }
+    },
+    "Send Taxi": {
+      "extractionState": "manual",
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Позвать такси"
+          }
+        }
+      }
+    },
+    "Send a Japanese sakura kei truck across the bottom of the screen": {
+      "extractionState": "manual",
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Вызвать японский кей-трак с ветками сакуры"
+          }
+        }
+      }
+    },
+    "Send a cozy night camper van cruising across the bottom of the screen": {
+      "extractionState": "manual",
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Вызвать ночной кемпер с тёплыми фарами"
+          }
+        }
+      }
+    },
+    "Send a yellow city taxi splashing across the bottom of the screen": {
+      "extractionState": "manual",
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Вызвать жёлтое городское такси по лужам"
+          }
+        }
+      }
+    },
+    "Send an orange leaf-sweeper truck across the bottom of the screen": {
+      "extractionState": "manual",
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Вызвать оранжевый листвоуборщик"
           }
         }
       }
@@ -903,6 +1035,17 @@
         }
       }
     },
+    "Sweeper": {
+      "extractionState": "manual",
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Уборщик"
+          }
+        }
+      }
+    },
     "Target Frame Rate": {
       "extractionState": "manual",
       "localizations": {
@@ -910,6 +1053,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "Частота кадров"
+          }
+        }
+      }
+    },
+    "Taxi": {
+      "extractionState": "manual",
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Такси"
           }
         }
       }

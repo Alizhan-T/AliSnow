@@ -98,7 +98,7 @@ final class SnowRenderer: NSObject, MTKViewDelegate {
     private static let maxDebrisCount = 1536
     /// Cache compiled shader library per GPU device so multi-display setups never recompile source redundantly.
     private static var cachedLibraryByDeviceID: [UInt64: (library: MTLLibrary, source: ShaderLoadSource)] = [:]
-    private static var cachedSantaTextureByDeviceID: [UInt64: MTLTexture] = [:]
+    private static var cachedVehicleTexturesByDeviceID: [UInt64: [WeatherVehicleKind: MTLTexture]] = [:]
 
     let shaderLoadSource: ShaderLoadSource
 
@@ -113,7 +113,6 @@ final class SnowRenderer: NSObject, MTKViewDelegate {
     private let atmospherePipeline: MTLRenderPipelineState
     private let debrisPipeline: MTLRenderPipelineState
     private let santaPipeline: MTLRenderPipelineState
-    private let santaTexture: MTLTexture?
 
     private let particleBuffer: MTLBuffer
     private let debrisBuffer: MTLBuffer
@@ -157,6 +156,7 @@ final class SnowRenderer: NSObject, MTKViewDelegate {
     var weatherMode: WeatherMode = .snow {
         didSet {
             if weatherMode != oldValue {
+                santaState.speedPointsPerSec = weatherMode.vehicleKind.cruiseSpeedPointsPerSec
                 clearAccumulation()
                 resetSplashTimers()
             }
@@ -354,16 +354,6 @@ final class SnowRenderer: NSObject, MTKViewDelegate {
             throw RendererInitError.pipelineFailed(error.localizedDescription)
         }
 
-        if let cachedTex = Self.cachedSantaTextureByDeviceID[device.registryID] {
-            self.santaTexture = cachedTex
-        } else {
-            let tex = SantaPlowSprite.makeTexture(device: device)
-            if let tex {
-                Self.cachedSantaTextureByDeviceID[device.registryID] = tex
-            }
-            self.santaTexture = tex
-        }
-
         let initialSize = Self.resolveInitialViewportSize(for: mtkView)
         self.viewportSize = initialSize
         let scale = Float(mtkView.window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2.0)
@@ -481,8 +471,22 @@ final class SnowRenderer: NSObject, MTKViewDelegate {
         }
     }
 
+    private func vehicleTexture(for kind: WeatherVehicleKind) -> MTLTexture? {
+        if let existing = Self.cachedVehicleTexturesByDeviceID[device.registryID]?[kind] {
+            return existing
+        }
+        guard let created = SantaPlowSprite.makeTexture(device: device, kind: kind) else {
+            return nil
+        }
+        var perKind = Self.cachedVehicleTexturesByDeviceID[device.registryID] ?? [:]
+        perKind[kind] = created
+        Self.cachedVehicleTexturesByDeviceID[device.registryID] = perKind
+        return created
+    }
+
     func summonSanta() {
         let scale = Float(mtkView?.window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2.0)
+        santaState.speedPointsPerSec = weatherMode.vehicleKind.cruiseSpeedPointsPerSec
         santaState.summon(viewportWidth: viewportSize.x, scale: scale)
     }
 
@@ -679,14 +683,30 @@ final class SnowRenderer: NSObject, MTKViewDelegate {
         }
     }
 
-    /// Throws a lively snow fountain forward & upward off Santa's front plow blade as he cuts through snowdrifts.
+    /// Spawns themed spray / wake particles off the active weather vehicle (snow fountain, sakura swirl, autumn leaves, rain splashes, or firefly sparks).
     private func spawnSantaPlowSpray(bladeX: Float, direction: Float, scale: Float) {
         guard viewportSize.x > 1, bladeX >= -20.0 * scale, bladeX <= viewportSize.x + 20.0 * scale else { return }
+
+        if weatherMode == .fireflies {
+            // Dreamy golden firefly sparks drifting gently behind the night camper
+            guard Float.random(in: 0...1) < 0.35 else { return }
+            let trailX = santaState.centerX - direction * Float.random(in: 24...68) * scale
+            let trailY = viewportSize.y - Float.random(in: 14...48) * scale
+            spawnDebris(
+                position: SIMD2<Float>(trailX, trailY),
+                velocity: SIMD2<Float>(-direction * Float.random(in: 18...55) * scale, -Float.random(in: 45...115) * scale),
+                sizePoints: Float.random(in: 1.6...3.0),
+                life: Float.random(in: 0.75...1.45),
+                canRedeposit: false
+            )
+            return
+        }
+
         let normX = max(0, min(0.9999, bladeX / viewportSize.x))
         let bin = min(Int(normX * Float(Self.heightmapBinCount)), Self.heightmapBinCount - 1)
         let smoothPtr = smoothedBottomBuffer.contents().bindMemory(to: Float.self, capacity: Self.heightmapBinCount)
 
-        // Sample peak snow depth right in front of the blade
+        // Sample peak depth right in front of the vehicle
         let b0 = max(0, bin - 2)
         let b1 = min(Self.heightmapBinCount - 1, bin + 2)
         var localDepth: Float = 0
@@ -694,7 +714,23 @@ final class SnowRenderer: NSObject, MTKViewDelegate {
             localDepth = max(localDepth, smoothPtr[i])
         }
 
-        // Always kick up a subtle snow dusting off the blade, and a dramatic fountain when cutting deep drifts!
+        if weatherMode == .rain || weatherMode == .storm {
+            // Crisp tire/bumper puddle splashes
+            let splashCount = max(2, Int(2 + localDepth * 10.0))
+            let wheelX = santaState.centerX + direction * Float.random(in: 16...48) * scale
+            for _ in 0..<splashCount {
+                spawnDebris(
+                    position: SIMD2<Float>(wheelX + Float.random(in: -14...14) * scale, viewportSize.y - Float.random(in: 2...10) * scale),
+                    velocity: SIMD2<Float>(direction * Float.random(in: 80...210) * scale, -Float.random(in: 130...290) * scale),
+                    sizePoints: Float.random(in: 1.2...2.6),
+                    life: Float.random(in: 0.35...0.75),
+                    canRedeposit: false
+                )
+            }
+            return
+        }
+
+        // Snowplow, Sakura Kei truck & Autumn leaf sweeper fountain
         let count = localDepth > 0.025 ? max(4, Int(5 + localDepth * 20.0)) : 1
         let maxDriftPx: Float = (weatherMode == .snow || weatherMode == .blizzard) ? 54.0 * scale : 24.0 * scale
         let baseY = viewportSize.y - max(4.0 * scale, localDepth * maxDriftPx * 0.55)
@@ -1150,10 +1186,10 @@ final class SnowRenderer: NSObject, MTKViewDelegate {
                 )
             }
 
-            if santaStep.isActive, let santaTex = santaTexture {
+            if santaStep.isActive, let vehicleTex = vehicleTexture(for: weatherMode.vehicleKind) {
                 renderEncoder.setRenderPipelineState(santaPipeline)
                 renderEncoder.setVertexBytes(&uniforms, length: MemoryLayout<WeatherUniforms>.stride, index: 0)
-                renderEncoder.setFragmentTexture(santaTex, index: 0)
+                renderEncoder.setFragmentTexture(vehicleTex, index: 0)
                 renderEncoder.setFragmentBytes(&uniforms, length: MemoryLayout<WeatherUniforms>.stride, index: 0)
                 renderEncoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 6)
             }

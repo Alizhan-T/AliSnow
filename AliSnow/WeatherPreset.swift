@@ -142,6 +142,66 @@ enum WeatherMode: String, CaseIterable, Identifiable, Codable {
     var supportsAccumulation: Bool {
         accumulationStyle != .none
     }
+
+    var vehicleKind: WeatherVehicleKind {
+        switch self {
+        case .snow, .blizzard: return .santaSnowplow
+        case .sakura: return .sakuraKeiTruck
+        case .autumn: return .autumnLeafTruck
+        case .rain, .storm: return .rainTaxi
+        case .fireflies: return .firefliesCamper
+        }
+    }
+
+    var vehicleTitle: String {
+        switch vehicleKind {
+        case .santaSnowplow: return String(localized: "Santa")
+        case .sakuraKeiTruck: return String(localized: "Kei Truck")
+        case .autumnLeafTruck: return String(localized: "Sweeper")
+        case .rainTaxi: return String(localized: "Taxi")
+        case .firefliesCamper: return String(localized: "Camper")
+        }
+    }
+
+    var vehicleSendButtonTitle: String {
+        switch vehicleKind {
+        case .santaSnowplow: return String(localized: "Send Santa")
+        case .sakuraKeiTruck: return String(localized: "Send Kei Truck")
+        case .autumnLeafTruck: return String(localized: "Send Sweeper")
+        case .rainTaxi: return String(localized: "Send Taxi")
+        case .firefliesCamper: return String(localized: "Send Camper")
+        }
+    }
+
+    var vehicleHelpText: String {
+        switch vehicleKind {
+        case .santaSnowplow: return String(localized: "Send Santa's snowplow truck across the bottom of the screen")
+        case .sakuraKeiTruck: return String(localized: "Send a Japanese sakura kei truck across the bottom of the screen")
+        case .autumnLeafTruck: return String(localized: "Send an orange leaf-sweeper truck across the bottom of the screen")
+        case .rainTaxi: return String(localized: "Send a yellow city taxi splashing across the bottom of the screen")
+        case .firefliesCamper: return String(localized: "Send a cozy night camper van cruising across the bottom of the screen")
+        }
+    }
+
+    var vehicleSymbolName: String {
+        switch vehicleKind {
+        case .santaSnowplow: return "car.side.fill"
+        case .sakuraKeiTruck: return "truck.box.fill"
+        case .autumnLeafTruck: return "truck.box.fill"
+        case .rainTaxi: return "car.side.fill"
+        case .firefliesCamper: return "bus.fill"
+        }
+    }
+
+    var vehicleAccentColor: Color {
+        switch vehicleKind {
+        case .santaSnowplow: return Color(red: 1.0, green: 0.42, blue: 0.40)
+        case .sakuraKeiTruck: return Color(red: 1.0, green: 0.66, blue: 0.80)
+        case .autumnLeafTruck: return Color(red: 0.99, green: 0.60, blue: 0.22)
+        case .rainTaxi: return Color(red: 1.0, green: 0.84, blue: 0.24)
+        case .firefliesCamper: return Color(red: 0.46, green: 0.86, blue: 0.72)
+        }
+    }
 }
 
 @MainActor
