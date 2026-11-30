@@ -24,11 +24,25 @@ targets:
           - SnowShaders.metal
           - AliSnow.entitlements
       - path: AliSnow/SnowShaders.metal
-        buildPhase: sources
-      - path: AliSnow/SnowShaders.metal
         buildPhase:
           copyFiles:
             destination: resources
+    postCompileScripts:
+      - name: Compile Metal Shaders
+        basedOnDependencyAnalysis: false
+        script: |
+          set -euo pipefail
+          OUT="${TARGET_BUILD_DIR}/${UNLOCALIZED_RESOURCES_FOLDER_PATH}/default.metallib"
+          SRC="${SRCROOT}/AliSnow/SnowShaders.metal"
+          AIR="${DERIVED_FILE_DIR}/SnowShaders.air"
+          if xcrun metal --version >/dev/null 2>&1; then
+            mkdir -p "$(dirname "$OUT")" "$DERIVED_FILE_DIR"
+            xcrun metal -c -target air64-apple-macos14.0 -isysroot "$SDKROOT" -fmetal-math-mode=fast -fmetal-math-fp32-functions=fast "$SRC" -o "$AIR"
+            xcrun metallib "$AIR" -o "$OUT"
+          else
+            echo "warning: Metal Toolchain is not installed; skipping default.metallib compilation (runtime SnowShaders.metal fallback will be used)."
+            rm -f "$OUT"
+          fi
     settings:
       base:
         PRODUCT_NAME: AliSnow
