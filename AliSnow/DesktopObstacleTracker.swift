@@ -35,6 +35,7 @@ struct ObstacleInterpolator: Sendable {
     }
 
     private(set) var entries: [Entry] = []
+    private(set) var isSettled: Bool = true
     let maxCount: Int
 
     init(maxCount: Int = DesktopObstacleScanner.maxObstacles) {
@@ -49,6 +50,8 @@ struct ObstacleInterpolator: Sendable {
             incomingByID[item.id] = item.rect
         }
 
+        var changed = false
+
         // Update existing entries or mark missing ones for smooth fade-out
         for i in entries.indices {
             let id = entries[i].id
@@ -61,11 +64,15 @@ struct ObstacleInterpolator: Sendable {
                 if wasActive && moveDist >= rapidMoveThresholdPx {
                     events.append(.movedRapidly(id: id, bounds: entries[i].current.bounds, velocityHint: SIMD2<Float>(dx, dy)))
                 }
-                entries[i].target = nextRect
-                entries[i].active = true
+                if entries[i].target != nextRect || !wasActive {
+                    entries[i].target = nextRect
+                    entries[i].active = true
+                    changed = true
+                }
             } else {
                 if wasActive {
                     events.append(.disappeared(id: id, bounds: entries[i].current.bounds))
+                    changed = true
                 }
                 entries[i].active = false
                 entries[i].target.weight = 0.0
@@ -78,8 +85,12 @@ struct ObstacleInterpolator: Sendable {
             var initial = item.rect
             initial.weight = 0.05
             entries.append(Entry(id: item.id, current: initial, target: item.rect, active: true))
+            changed = true
         }
 
+        if changed {
+            isSettled = false
+        }
         return events
     }
 
@@ -88,24 +99,41 @@ struct ObstacleInterpolator: Sendable {
         let posFactor = 1.0 - exp(-22.0 * clampedDT)
         let weightFactor = 1.0 - exp(-12.0 * clampedDT)
 
+        var allSettled = true
         var idx = 0
         while idx < entries.count {
-            entries[idx].current.bounds = simd_mix(
-                entries[idx].current.bounds,
-                entries[idx].target.bounds,
-                SIMD4<Float>(repeating: posFactor)
-            )
+            let boundsDelta = entries[idx].target.bounds - entries[idx].current.bounds
+            let maxBoundsDiff = max(max(abs(boundsDelta.x), abs(boundsDelta.y)), max(abs(boundsDelta.z), abs(boundsDelta.w)))
+            if maxBoundsDiff < 0.35 {
+                entries[idx].current.bounds = entries[idx].target.bounds
+            } else {
+                entries[idx].current.bounds = simd_mix(
+                    entries[idx].current.bounds,
+                    entries[idx].target.bounds,
+                    SIMD4<Float>(repeating: posFactor)
+                )
+                allSettled = false
+            }
+
             entries[idx].current.kind = entries[idx].target.kind
             let targetWeight: Float = entries[idx].active ? entries[idx].target.weight : 0.0
-            entries[idx].current.weight += (targetWeight - entries[idx].current.weight) * weightFactor
+            let weightDiff = targetWeight - entries[idx].current.weight
+            if abs(weightDiff) < 0.008 {
+                entries[idx].current.weight = targetWeight
+            } else {
+                entries[idx].current.weight += weightDiff * weightFactor
+                allSettled = false
+            }
 
             if !entries[idx].active && entries[idx].current.weight < 0.015 {
                 entries.remove(at: idx)
+                allSettled = false
             } else {
                 idx += 1
             }
         }
 
+        isSettled = allSettled
         return entries.prefix(maxCount).map(\.current)
     }
 }
@@ -139,7 +167,8 @@ enum DesktopObstacleScanner {
         for snapshot: ScreenDisplaySnapshot,
         includeDesktopFolders: Bool,
         includeWindowTops: Bool,
-        ownProcessID: pid_t
+        ownProcessID: pid_t,
+        cachedFolderRects: [CGRect]? = nil
     ) -> [TrackedObstacle] {
         var results: [TrackedObstacle] = []
         results.reserveCapacity(maxObstacles)
@@ -153,7 +182,7 @@ enum DesktopObstacleScanner {
         )
 
         if includeDesktopFolders {
-            let folderRects = scanFinderDesktopIcons()
+            let folderRects = cachedFolderRects ?? scanFinderDesktopIcons()
             for (index, quartzRect) in folderRects.enumerated() where results.count < maxObstacles {
                 if let local = convertQuartzRectToMetalPixels(
                     quartzRect: quartzRect,
@@ -180,6 +209,10 @@ enum DesktopObstacleScanner {
         }
 
         return results
+    }
+
+    static func scanFinderDesktopIcons() -> [CGRect] {
+        return fetchFinderDesktopIcons()
     }
 
     static func convertQuartzRectToMetalPixels(
@@ -253,7 +286,7 @@ enum DesktopObstacleScanner {
     }
 
     /// Reads Finder Desktop icon bounding boxes via Accessibility API when granted.
-    private static func scanFinderDesktopIcons() -> [CGRect] {
+    private static func fetchFinderDesktopIcons() -> [CGRect] {
         guard AXIsProcessTrusted() else {
             return []
         }

@@ -126,6 +126,11 @@ final class SnowRenderer: NSObject, MTKViewDelegate {
     private let maxParticleCount: Int
     private var activeParticleCount: Int
     private var debrisWriteIndex: Int = 0
+    private var debrisActiveUntil: Float = 0
+    private var cachedPeakDrift: Float = 0
+    private var lastPeakDriftCheckTime: Float = -10
+    private var cachedBoundsSize: CGSize = .zero
+    private var cachedBackingScale: CGFloat = 0
     private var viewportSize: SIMD2<Float> = .zero
     private var lastFrameTime: CFTimeInterval = CACurrentMediaTime()
     private var elapsedTime: Float = 0
@@ -489,6 +494,7 @@ final class SnowRenderer: NSObject, MTKViewDelegate {
         let ptr = debrisBuffer.contents().bindMemory(to: SnowDebris.self, capacity: Self.maxDebrisCount)
         let idx = debrisWriteIndex % Self.maxDebrisCount
         debrisWriteIndex = (debrisWriteIndex + 1) % Self.maxDebrisCount
+        debrisActiveUntil = max(debrisActiveUntil, elapsedTime + life + 0.15)
 
         ptr[idx] = SnowDebris(
             position: position,
@@ -665,6 +671,11 @@ final class SnowRenderer: NSObject, MTKViewDelegate {
     }
 
     private func stepAndUploadObstacles(deltaTime dt: Float) {
+        // Fast path: when obstacles haven't moved or faded, skip all allocations and GPU buffer rewrites!
+        if obstacleInterpolator.isSettled {
+            return
+        }
+
         let interpolated = obstacleInterpolator.step(deltaTime: dt)
         let entryIDs = obstacleInterpolator.entries.prefix(Self.maxObstacles).map(\.id)
         let count = min(interpolated.count, Self.maxObstacles)
@@ -754,7 +765,9 @@ final class SnowRenderer: NSObject, MTKViewDelegate {
 
         if !animated {
             memset(debrisBuffer.contents(), 0, debrisBuffer.length)
+            debrisActiveUntil = 0
         }
+        cachedPeakDrift = 0
         memset(bottomHeightmapBuffer.contents(), 0, bottomHeightmapBuffer.length)
         memset(smoothedBottomBuffer.contents(), 0, smoothedBottomBuffer.length)
         memset(obstacleCapsBuffer.contents(), 0, obstacleCapsBuffer.length)
@@ -841,12 +854,13 @@ final class SnowRenderer: NSObject, MTKViewDelegate {
             return
         }
 
-        // Keep drawable locked to native screen pixel dimensions (no upscaling blur)
+        // Keep drawable locked to native screen pixel dimensions (only touch CALayer when size/scale changes)
         let backingScaleCG = view.window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2.0
-        let expectedWidth = round(view.bounds.width * backingScaleCG)
-        let expectedHeight = round(view.bounds.height * backingScaleCG)
-        if expectedWidth > 1 && expectedHeight > 1 {
-            let expectedSize = CGSize(width: expectedWidth, height: expectedHeight)
+        let currentBounds = view.bounds.size
+        if currentBounds != cachedBoundsSize || backingScaleCG != cachedBackingScale {
+            cachedBoundsSize = currentBounds
+            cachedBackingScale = backingScaleCG
+            let expectedSize = Self.nativePixelSize(boundsSize: currentBounds, backingScale: backingScaleCG)
             if view.drawableSize != expectedSize {
                 view.layer?.contentsScale = backingScaleCG
                 (view.layer as? CAMetalLayer)?.contentsScale = backingScaleCG
@@ -855,21 +869,21 @@ final class SnowRenderer: NSObject, MTKViewDelegate {
             }
         }
 
-        let drawableSize = view.drawableSize
-        if drawableSize.width > 1 && drawableSize.height > 1 {
-            viewportSize = SIMD2<Float>(Float(drawableSize.width), Float(drawableSize.height))
-        }
-
         let scale = Float(backingScaleCG)
         let mousePos = currentMousePositionInPixels(in: view, scale: scale)
         let prevMouse = lastMousePosition ?? mousePos
 
         if let prev = lastMousePosition {
-            let rawVel = (mousePos - prev) / max(dt, 0.001)
-            let rawLen = simd_length(rawVel)
-            let clampedSpeed = min(rawLen, 2600.0 * scale)
-            let clampedVel = rawLen > 0.001 ? (rawVel / rawLen) * clampedSpeed : .zero
-            smoothedMouseVelocity = simd_mix(smoothedMouseVelocity, clampedVel, SIMD2<Float>(repeating: 0.45))
+            let delta = mousePos - prev
+            if simd_length_squared(delta) > 0.01 {
+                let rawVel = delta / max(dt, 0.001)
+                let rawLen = simd_length(rawVel)
+                let clampedSpeed = min(rawLen, 2600.0 * scale)
+                let clampedVel = (rawVel / rawLen) * clampedSpeed
+                smoothedMouseVelocity = simd_mix(smoothedMouseVelocity, clampedVel, SIMD2<Float>(repeating: 0.45))
+            } else {
+                smoothedMouseVelocity *= exp(-12.0 * dt)
+            }
         } else {
             smoothedMouseVelocity = .zero
         }
@@ -877,19 +891,29 @@ final class SnowRenderer: NSObject, MTKViewDelegate {
 
         elapsedTime += dt
         stepAndUploadObstacles(deltaTime: dt)
-        spawnCursorSweepDebris(prevMouse: prevMouse, mousePos: mousePos, mouseVel: smoothedMouseVelocity, scale: scale)
+        if simd_length_squared(mousePos - prevMouse) > 1.0 {
+            spawnCursorSweepDebris(prevMouse: prevMouse, mousePos: mousePos, mouseVel: smoothedMouseVelocity, scale: scale)
+        }
+
+        // Only scan the 256-bin bottom heightmap on CPU twice per second when Santa is idle
+        if autoSantaEnabled && accumulationEnabled && !santaState.isActive && (elapsedTime - lastPeakDriftCheckTime >= 0.5) {
+            cachedPeakDrift = peakBottomDrift()
+            lastPeakDriftCheckTime = elapsedTime
+        }
 
         let santaStep = santaState.step(
             deltaTime: dt,
             viewportWidth: viewportSize.x,
             scale: scale,
             autoEnabled: autoSantaEnabled && accumulationEnabled,
-            peakDrift: peakBottomDrift(),
+            peakDrift: cachedPeakDrift,
             supportsAccumulation: weatherMode.supportsAccumulation
         )
         if santaStep.isActive {
             spawnSantaPlowSpray(bladeX: santaStep.bladeX, direction: santaStep.direction, scale: scale)
         }
+
+        let hasActiveDebris = elapsedTime <= debrisActiveUntil
 
         // Occasional realistic lightning flash in Storm mode (disabled automatically under Reduce Motion)
         if weatherMode == .storm && allowLightning {
@@ -947,19 +971,21 @@ final class SnowRenderer: NSObject, MTKViewDelegate {
                 threadsPerThreadgroup: MTLSize(width: threadsPerGroup, height: 1, depth: 1)
             )
 
-            computeEncoder.setComputePipelineState(updateDebrisPipeline)
-            computeEncoder.setBuffer(debrisBuffer, offset: 0, index: 0)
-            computeEncoder.setBytes(&uniforms, length: MemoryLayout<WeatherUniforms>.stride, index: 1)
-            computeEncoder.setBuffer(obstacleBuffer, offset: 0, index: 2)
-            computeEncoder.setBuffer(bottomHeightmapBuffer, offset: 0, index: 3)
-            computeEncoder.setBuffer(obstacleCapsBuffer, offset: 0, index: 4)
-            computeEncoder.setBuffer(smoothedBottomBuffer, offset: 0, index: 5)
+            if hasActiveDebris {
+                computeEncoder.setComputePipelineState(updateDebrisPipeline)
+                computeEncoder.setBuffer(debrisBuffer, offset: 0, index: 0)
+                computeEncoder.setBytes(&uniforms, length: MemoryLayout<WeatherUniforms>.stride, index: 1)
+                computeEncoder.setBuffer(obstacleBuffer, offset: 0, index: 2)
+                computeEncoder.setBuffer(bottomHeightmapBuffer, offset: 0, index: 3)
+                computeEncoder.setBuffer(obstacleCapsBuffer, offset: 0, index: 4)
+                computeEncoder.setBuffer(smoothedBottomBuffer, offset: 0, index: 5)
 
-            let debrisGroup = min(updateDebrisPipeline.maxTotalThreadsPerThreadgroup, 128)
-            computeEncoder.dispatchThreads(
-                MTLSize(width: Self.maxDebrisCount, height: 1, depth: 1),
-                threadsPerThreadgroup: MTLSize(width: debrisGroup, height: 1, depth: 1)
-            )
+                let debrisGroup = min(updateDebrisPipeline.maxTotalThreadsPerThreadgroup, 128)
+                computeEncoder.dispatchThreads(
+                    MTLSize(width: Self.maxDebrisCount, height: 1, depth: 1),
+                    threadsPerThreadgroup: MTLSize(width: debrisGroup, height: 1, depth: 1)
+                )
+            }
 
             computeEncoder.setComputePipelineState(smoothPipeline)
             computeEncoder.setBuffer(bottomHeightmapBuffer, offset: 0, index: 0)
@@ -1020,16 +1046,18 @@ final class SnowRenderer: NSObject, MTKViewDelegate {
                 instanceCount: activeParticleCount
             )
 
-            renderEncoder.setRenderPipelineState(debrisPipeline)
-            renderEncoder.setVertexBuffer(debrisBuffer, offset: 0, index: 0)
-            renderEncoder.setVertexBytes(&uniforms, length: MemoryLayout<WeatherUniforms>.stride, index: 1)
-            renderEncoder.setFragmentBytes(&uniforms, length: MemoryLayout<WeatherUniforms>.stride, index: 0)
-            renderEncoder.drawPrimitives(
-                type: .triangle,
-                vertexStart: 0,
-                vertexCount: 6,
-                instanceCount: Self.maxDebrisCount
-            )
+            if hasActiveDebris {
+                renderEncoder.setRenderPipelineState(debrisPipeline)
+                renderEncoder.setVertexBuffer(debrisBuffer, offset: 0, index: 0)
+                renderEncoder.setVertexBytes(&uniforms, length: MemoryLayout<WeatherUniforms>.stride, index: 1)
+                renderEncoder.setFragmentBytes(&uniforms, length: MemoryLayout<WeatherUniforms>.stride, index: 0)
+                renderEncoder.drawPrimitives(
+                    type: .triangle,
+                    vertexStart: 0,
+                    vertexCount: 6,
+                    instanceCount: Self.maxDebrisCount
+                )
+            }
 
             if santaStep.isActive, let santaTex = santaTexture {
                 renderEncoder.setRenderPipelineState(santaPipeline)
