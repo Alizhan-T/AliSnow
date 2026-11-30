@@ -415,7 +415,6 @@
 				PRODUCT_BUNDLE_IDENTIFIER = com.alisnow.AliSnow;
 				PRODUCT_NAME = AliSnow;
 				SDKROOT = macosx;
-				SPARKLE_PUBLIC_KEY = "";
 			};
 			name = Release;
 		};
@@ -464,7 +463,6 @@
 				PRODUCT_BUNDLE_IDENTIFIER = com.alisnow.AliSnow;
 				PRODUCT_NAME = AliSnow;
 				SDKROOT = macosx;
-				SPARKLE_PUBLIC_KEY = "";
 			};
 			name = Debug;
 		};

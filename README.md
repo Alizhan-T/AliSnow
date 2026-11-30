@@ -158,8 +158,8 @@ xcodebuild -project AliSnow.xcodeproj -scheme AliSnow -configuration Debug -deri
 
 > **Metal Shader Loading:** AliSnow prefers precompiled `default.metallib` when available and automatically falls back (with per-device caching) to runtime compilation of bundled `SnowShaders.metal`, surfacing any shader or GPU error directly in the Menu Bar HUD and Settings UI.
 
-### Automated GitHub Releases & Sparkle EdDSA
-Version tags trigger [.github/workflows/release.yml](.github/workflows/release.yml). The workflow tests, builds both architectures, signs and packages the DMG, publishes its SHA-256 digest, and can update the external Homebrew tap. Developer ID notarization and external Sparkle feed signing require maintainer credentials. [Distribution configuration](docs/distribution.md) · [Homebrew tap](docs/homebrew-tap/README.md)
+### Automated GitHub Releases
+Version tags trigger [.github/workflows/release.yml](.github/workflows/release.yml). The workflow tests, builds both architectures, signs and packages the DMG, publishes its SHA-256 digest, and can update the external Homebrew tap. Updates are checked on demand via **Settings → General → Check for Updates** (`ReleaseChecker.swift`). Optional Developer ID notarization requires maintainer credentials (`NOTARIZE_RELEASES=true`). [Distribution configuration](docs/distribution.md) · [Homebrew tap](docs/homebrew-tap/README.md)
 
 ---
 
@@ -167,17 +167,17 @@ Version tags trigger [.github/workflows/release.yml](.github/workflows/release.y
 
 ```text
 AliSnow/
-├── AliSnowApp.swift             # Entry point, MenuBarExtra, Settings window, display-preserving overlay manager
+├── AliSnowApp.swift             # Entry point, AppKit status bar host, display-preserving overlay manager
 ├── WeatherPreset.swift          # 7 weather modes, palettes, defaults, persistent AppSettings
-├── ComfortPolicy.swift          # Auto-Comfort rules (Night, Low Brightness, Reduce Motion, Low Power)
+├── ComfortPolicy.swift          # Auto-Comfort & idle/lock/fullscreen suspension policies
 ├── HeightmapModel.swift         # Pure heightmap accumulation/diffusion/brush model
 ├── SantaPlowController.swift    # Santa snowplow state machine & procedural CoreGraphics truck sprite
+├── ReleaseChecker.swift         # On-demand GitHub Releases version check
 ├── MenuBarHUDView.swift         # Alcove-inspired dark glass Menu Bar HUD
 ├── SettingsView.swift           # Native macOS Settings window (General, Surfaces, Performance)
-├── DesktopObstacleTracker.swift # Event-driven scanner, smooth interpolator & avalanche triggers
+├── DesktopObstacleTracker.swift # Event-driven scanner, fullscreen detector, interpolator & avalanches
 ├── SnowRenderer.swift           # Metal pipelines, linear sRGB blending, debris physics & shader diagnostics
 ├── SnowShaders.metal            # 15 GPU kernels/shaders (6-arm crystals, fluff, carving, debris & Santa)
-├── Info.plist                   # Sparkle SUFeedURL & SUPublicEDKey configuration
 └── Assets.xcassets              # Squircle macOS AppIcon & accent color
 AliSnowTests/
 └── AliSnowLogicTests.swift      # Unit tests for settings, comfort, geometry, drifts & Santa
