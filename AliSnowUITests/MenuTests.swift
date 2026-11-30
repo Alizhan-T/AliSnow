@@ -6,7 +6,8 @@ final class MenuTests: XCTestCase {
         continueAfterFailure = false
         let app = XCUIApplication()
         app.launch()
-        let menu = app.statusItems["AliSnow"]
+        // SwiftUI exposes the status item under the weather symbol’s localized name.
+        let menu = app.descendants(matching: .statusItem).element
         XCTAssertTrue(menu.waitForExistence(timeout: 10), app.debugDescription)
         menu.click()
         let settings = app.buttons["openSettings"]
