@@ -37,7 +37,16 @@ final class SnowOverlayManager: ObservableObject {
 
     func clearAccumulation() {
         for overlay in overlaysByDisplay.values {
-            overlay.renderer.clearAccumulation()
+            overlay.renderer.clearAccumulation(animated: true)
+        }
+    }
+
+    func summonSanta() {
+        if !settings.isActive {
+            settings.isActive = true
+        }
+        for overlay in overlaysByDisplay.values {
+            overlay.renderer.summonSanta()
         }
     }
 
@@ -265,6 +274,7 @@ final class SnowOverlayManager: ObservableObject {
             renderer.contrastSoftness = Float(effectiveComfort.contrastSoftness)
             renderer.motionScale = Float(effectiveComfort.motionScale)
             renderer.allowLightning = effectiveComfort.allowLightning
+            renderer.autoSantaEnabled = settings.autoSantaEnabled
             renderer.readingFocusStrength = settings.readingFocusEnabled ? 1.0 : 0.0
             renderer.intensityMultiplier = effectiveComfort.intensityMultiplier
             renderer.intensity = settings.intensity

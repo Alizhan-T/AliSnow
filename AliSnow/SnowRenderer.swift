@@ -16,6 +16,19 @@ struct WeatherParticle {
     var splashTimer: Float
 }
 
+struct SnowDebris {
+    var position: SIMD2<Float>
+    var velocity: SIMD2<Float>
+    var size: Float
+    var life: Float
+    var maxLife: Float
+    var colorVariant: Float
+    var rotation: Float
+    var spinSpeed: Float
+    var canRedeposit: Float
+    var pad: Float
+}
+
 struct WeatherUniforms {
     var viewportSize: SIMD2<Float>
     var mousePosition: SIMD2<Float>
@@ -32,6 +45,10 @@ struct WeatherUniforms {
     var readingFocusStrength: Float
     var motionScale: Float
     var contrastSoftness: Float
+    var santaActive: Float
+    var santaCenterX: Float
+    var santaDirection: Float
+    var debrisCount: UInt32
     var particleCount: UInt32
     var weatherMode: UInt32
     var obstacleCount: UInt32
@@ -76,8 +93,10 @@ enum RendererInitError: LocalizedError, Sendable {
 final class SnowRenderer: NSObject, MTKViewDelegate {
     private static let heightmapBinCount = 256
     private static let maxObstacles = DesktopObstacleScanner.maxObstacles
+    private static let maxDebrisCount = 1536
     /// Cache compiled shader library per GPU device so multi-display setups never recompile source redundantly.
     private static var cachedLibraryByDeviceID: [UInt64: (library: MTLLibrary, source: ShaderLoadSource)] = [:]
+    private static var cachedSantaTextureByDeviceID: [UInt64: MTLTexture] = [:]
 
     let shaderLoadSource: ShaderLoadSource
 
@@ -85,12 +104,17 @@ final class SnowRenderer: NSObject, MTKViewDelegate {
     private let commandQueue: MTLCommandQueue
     private let updatePipeline: MTLComputePipelineState
     private let smoothPipeline: MTLComputePipelineState
+    private let updateDebrisPipeline: MTLComputePipelineState
     private let particlePipeline: MTLRenderPipelineState
     private let bottomDriftPipeline: MTLRenderPipelineState
     private let obstacleCapPipeline: MTLRenderPipelineState
     private let atmospherePipeline: MTLRenderPipelineState
+    private let debrisPipeline: MTLRenderPipelineState
+    private let santaPipeline: MTLRenderPipelineState
+    private let santaTexture: MTLTexture?
 
     private let particleBuffer: MTLBuffer
+    private let debrisBuffer: MTLBuffer
     private let obstacleBuffer: MTLBuffer
     private let bottomHeightmapBuffer: MTLBuffer
     private let smoothedBottomBuffer: MTLBuffer
@@ -100,6 +124,7 @@ final class SnowRenderer: NSObject, MTKViewDelegate {
     private weak var mtkView: MTKView?
     private let maxParticleCount: Int
     private var activeParticleCount: Int
+    private var debrisWriteIndex: Int = 0
     private var viewportSize: SIMD2<Float> = .zero
     private var lastFrameTime: CFTimeInterval = CACurrentMediaTime()
     private var elapsedTime: Float = 0
@@ -107,7 +132,9 @@ final class SnowRenderer: NSObject, MTKViewDelegate {
     private var smoothedMouseVelocity: SIMD2<Float> = .zero
 
     private var obstacleInterpolator = ObstacleInterpolator(maxCount: SnowRenderer.maxObstacles)
+    private var activeSlotIDs: [UInt64] = []
     private var obstacleCount: Int = 0
+    private var santaState = SantaPlowState()
     private var lightningFlash: Float = 0
     private var nextLightningTime: Float = 5.0
     private var needsClearFrameBeforePause = false
@@ -144,6 +171,7 @@ final class SnowRenderer: NSObject, MTKViewDelegate {
     var motionScale: Float = 1.0
     var contrastSoftness: Float = 0.0
     var allowLightning: Bool = true
+    var autoSantaEnabled: Bool = true
     var intensityMultiplier: Double = 1.0 {
         didSet { recalculateActiveParticles() }
     }
@@ -226,6 +254,7 @@ final class SnowRenderer: NSObject, MTKViewDelegate {
         let (library, loadSource) = try Self.loadShaderLibrary(device: device)
         let updateFn = try Self.requireFunction("updateWeather", from: library)
         let smoothFn = try Self.requireFunction("smoothAccumulation", from: library)
+        let updateDebrisFn = try Self.requireFunction("updateDebris", from: library)
         let particleVert = try Self.requireFunction("particleVertex", from: library)
         let particleFrag = try Self.requireFunction("particleFragment", from: library)
         let driftVert = try Self.requireFunction("bottomDriftVertex", from: library)
@@ -234,6 +263,10 @@ final class SnowRenderer: NSObject, MTKViewDelegate {
         let capFrag = try Self.requireFunction("obstacleCapFragment", from: library)
         let fullVert = try Self.requireFunction("fullscreenVertex", from: library)
         let atmoFrag = try Self.requireFunction("atmosphereFragment", from: library)
+        let debrisVert = try Self.requireFunction("debrisVertex", from: library)
+        let debrisFrag = try Self.requireFunction("debrisFragment", from: library)
+        let santaVert = try Self.requireFunction("santaVertex", from: library)
+        let santaFrag = try Self.requireFunction("santaFragment", from: library)
 
         self.shaderLoadSource = loadSource
         self.device = device
@@ -263,6 +296,7 @@ final class SnowRenderer: NSObject, MTKViewDelegate {
         do {
             self.updatePipeline = try device.makeComputePipelineState(function: updateFn)
             self.smoothPipeline = try device.makeComputePipelineState(function: smoothFn)
+            self.updateDebrisPipeline = try device.makeComputePipelineState(function: updateDebrisFn)
             self.particlePipeline = try Self.makeAlphaBlendedPipeline(
                 device: device, vertex: particleVert, fragment: particleFrag, pixelFormat: mtkView.colorPixelFormat
             )
@@ -275,8 +309,24 @@ final class SnowRenderer: NSObject, MTKViewDelegate {
             self.atmospherePipeline = try Self.makeAlphaBlendedPipeline(
                 device: device, vertex: fullVert, fragment: atmoFrag, pixelFormat: mtkView.colorPixelFormat
             )
+            self.debrisPipeline = try Self.makeAlphaBlendedPipeline(
+                device: device, vertex: debrisVert, fragment: debrisFrag, pixelFormat: mtkView.colorPixelFormat
+            )
+            self.santaPipeline = try Self.makeAlphaBlendedPipeline(
+                device: device, vertex: santaVert, fragment: santaFrag, pixelFormat: mtkView.colorPixelFormat
+            )
         } catch {
             throw RendererInitError.pipelineFailed(error.localizedDescription)
+        }
+
+        if let cachedTex = Self.cachedSantaTextureByDeviceID[device.registryID] {
+            self.santaTexture = cachedTex
+        } else {
+            let tex = SantaPlowSprite.makeTexture(device: device)
+            if let tex {
+                Self.cachedSantaTextureByDeviceID[device.registryID] = tex
+            }
+            self.santaTexture = tex
         }
 
         let initialSize = Self.resolveInitialViewportSize(for: mtkView)
@@ -314,6 +364,10 @@ final class SnowRenderer: NSObject, MTKViewDelegate {
                 length: MemoryLayout<WeatherParticle>.stride * maxParticleCount,
                 options: .storageModeShared
               ),
+              let debrisBuf = device.makeBuffer(
+                length: MemoryLayout<SnowDebris>.stride * Self.maxDebrisCount,
+                options: .storageModeShared
+              ),
               let obstacleBuf = device.makeBuffer(
                 length: MemoryLayout<ObstacleRect>.stride * Self.maxObstacles,
                 options: .storageModeShared
@@ -338,7 +392,10 @@ final class SnowRenderer: NSObject, MTKViewDelegate {
             throw RendererInitError.bufferAllocationFailed
         }
 
+        memset(debrisBuf.contents(), 0, debrisBuf.length)
+
         self.particleBuffer = particleBuf
+        self.debrisBuffer = debrisBuf
         self.obstacleBuffer = obstacleBuf
         self.bottomHeightmapBuffer = bottomRawBuf
         self.smoothedBottomBuffer = bottomSmoothBuf
@@ -368,18 +425,241 @@ final class SnowRenderer: NSObject, MTKViewDelegate {
         mtkView?.preferredFramesPerSecond = max(24, min(120, effectiveFPS))
     }
 
+    func summonSanta() {
+        let scale = Float(mtkView?.window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2.0)
+        santaState.summon(viewportWidth: viewportSize.x, scale: scale)
+    }
+
     func updateObstacles(_ obstacles: [TrackedObstacle]) {
-        obstacleInterpolator.updateTargets(obstacles)
+        let scale = Float(mtkView?.window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2.0)
+        let events = obstacleInterpolator.updateTargets(obstacles, rapidMoveThresholdPx: 32.0 * scale)
+
+        guard isSnowing && accumulationEnabled && weatherMode.supportsAccumulation && !events.isEmpty else {
+            return
+        }
+
+        let rawCaps = obstacleCapsBuffer.contents().bindMemory(to: UInt32.self, capacity: Self.maxObstacles)
+        let smoothCaps = smoothedCapsBuffer.contents().bindMemory(to: Float.self, capacity: Self.maxObstacles)
+
+        for event in events {
+            switch event {
+            case .disappeared(let id, let bounds):
+                guard let slotIdx = activeSlotIDs.firstIndex(of: id), slotIdx < obstacleCount else { continue }
+                let cap = max(smoothCaps[slotIdx], Float(rawCaps[slotIdx]) / 100_000.0)
+                if cap > 0.035 {
+                    spawnWindowAvalanche(
+                        bounds: bounds,
+                        fullness: cap,
+                        velocityImpulse: SIMD2<Float>(0, 28.0 * scale),
+                        scale: scale,
+                        canRedeposit: true
+                    )
+                    rawCaps[slotIdx] = 0
+                    smoothCaps[slotIdx] = 0
+                }
+            case .movedRapidly(let id, let bounds, let velocityHint):
+                guard let slotIdx = activeSlotIDs.firstIndex(of: id), slotIdx < obstacleCount else { continue }
+                let cap = max(smoothCaps[slotIdx], Float(rawCaps[slotIdx]) / 100_000.0)
+                if cap > 0.08 {
+                    let shakeRatio: Float = 0.40
+                    let clampedImpulseX = max(-240.0 * scale, min(240.0 * scale, velocityHint.x * 2.5))
+                    spawnWindowAvalanche(
+                        bounds: bounds,
+                        fullness: cap * shakeRatio,
+                        velocityImpulse: SIMD2<Float>(clampedImpulseX, 15.0 * scale),
+                        scale: scale,
+                        canRedeposit: true
+                    )
+                    let remaining = cap * (1.0 - shakeRatio)
+                    rawCaps[slotIdx] = UInt32(remaining * 100_000.0)
+                    smoothCaps[slotIdx] = remaining
+                }
+            }
+        }
+    }
+
+    private func spawnDebris(
+        position: SIMD2<Float>,
+        velocity: SIMD2<Float>,
+        sizePoints: Float,
+        life: Float,
+        canRedeposit: Bool
+    ) {
+        let ptr = debrisBuffer.contents().bindMemory(to: SnowDebris.self, capacity: Self.maxDebrisCount)
+        let idx = debrisWriteIndex % Self.maxDebrisCount
+        debrisWriteIndex = (debrisWriteIndex + 1) % Self.maxDebrisCount
+
+        ptr[idx] = SnowDebris(
+            position: position,
+            velocity: velocity,
+            size: sizePoints,
+            life: life,
+            maxLife: life,
+            colorVariant: Float.random(in: 0...1),
+            rotation: Float.random(in: 0...(Float.pi * 2.0)),
+            spinSpeed: Float.random(in: -5.5...5.5),
+            canRedeposit: canRedeposit ? 1.0 : 0.0,
+            pad: 0
+        )
+    }
+
+    /// Breaks a window's accumulated snow cap into tumbling physical clumps & powder puffs that fall under gravity.
+    private func spawnWindowAvalanche(
+        bounds: SIMD4<Float>,
+        fullness: Float,
+        velocityImpulse: SIMD2<Float>,
+        scale: Float,
+        canRedeposit: Bool
+    ) {
+        let widthPoints = bounds.z / max(scale, 1.0)
+        let baseCount = Int((widthPoints / 9.5) * max(0.25, min(1.0, fullness)))
+        let count = max(18, min(145, baseCount))
+        let capMaxH = 14.0 * scale * min(1.0, fullness)
+
+        for _ in 0..<count {
+            let t = Float.random(in: 0.03...0.97)
+            let arch = sin(t * Float.pi)
+            let x = bounds.x + t * bounds.z
+            let y = bounds.y - Float.random(in: 0...(max(capMaxH * arch, 2.0 * scale)))
+
+            // Mix of heavier chunky snow clods and lighter powder puffs
+            let isClump = Float.random(in: 0...1) < 0.45
+            let sizePt = isClump ? Float.random(in: 3.0...5.8) : Float.random(in: 1.5...3.0)
+            let vx = velocityImpulse.x + Float.random(in: -85...85) * scale + (t - 0.5) * 70.0 * scale
+            let vy = velocityImpulse.y + Float.random(in: -55...65) * scale
+            let life = Float.random(in: 1.4...2.8)
+
+            spawnDebris(
+                position: SIMD2<Float>(x, y),
+                velocity: SIMD2<Float>(vx, vy),
+                sizePoints: sizePt,
+                life: life,
+                canRedeposit: canRedeposit
+            )
+        }
+    }
+
+    /// Spawns directional powder spray & snow clumps kicked up when sweeping cursor through drifts or folder/window caps.
+    private func spawnCursorSweepDebris(mousePos: SIMD2<Float>, mouseVel: SIMD2<Float>, scale: Float) {
+        guard cursorInteractionEnabled && accumulationEnabled && weatherMode.supportsAccumulation else { return }
+        let speed = simd_length(mouseVel)
+        guard speed > 55.0 * scale else { return }
+
+        let speedNorm = min(speed / (750.0 * scale), 1.0)
+
+        // 1. Check bottom snowdrift near cursor
+        if mousePos.y > viewportSize.y - 130.0 * scale && viewportSize.x > 1 {
+            let normX = max(0, min(0.9999, mousePos.x / viewportSize.x))
+            let bin = min(Int(normX * Float(Self.heightmapBinCount)), Self.heightmapBinCount - 1)
+            let smoothPtr = smoothedBottomBuffer.contents().bindMemory(to: Float.self, capacity: Self.heightmapBinCount)
+            let driftH = smoothPtr[bin]
+            if driftH > 0.025 {
+                let spawnCount = max(2, Int(Float(4 + Int(speedNorm * 10)) * min(1.0, driftH * 2.2)))
+                let maxDriftPx: Float = (weatherMode == .snow || weatherMode == .blizzard) ? 54.0 * scale : 24.0 * scale
+                let surfaceY = viewportSize.y - driftH * maxDriftPx
+                for _ in 0..<spawnCount {
+                    let x = mousePos.x + Float.random(in: -28...28) * scale
+                    let y = min(viewportSize.y - 2.0 * scale, surfaceY + Float.random(in: -6...14) * scale)
+                    let vx = mouseVel.x * Float.random(in: 0.28...0.65) + Float.random(in: -120...120) * scale
+                    let vy = -Float.random(in: 110...310) * scale * (0.55 + 0.65 * speedNorm)
+                    spawnDebris(
+                        position: SIMD2<Float>(x, y),
+                        velocity: SIMD2<Float>(vx, vy),
+                        sizePoints: Float.random(in: 1.6...4.4),
+                        life: Float.random(in: 0.55...1.25),
+                        canRedeposit: false
+                    )
+                }
+            }
+        }
+
+        // 2. Check window / Finder folder snow caps near cursor
+        if obstacleCount > 0 {
+            let obsPtr = obstacleBuffer.contents().bindMemory(to: ObstacleRect.self, capacity: Self.maxObstacles)
+            let smoothCaps = smoothedCapsBuffer.contents().bindMemory(to: Float.self, capacity: Self.maxObstacles)
+            let hitRadius = cursorRadiusPoints * 0.58 * scale
+            for i in 0..<obstacleCount {
+                let cap = smoothCaps[i]
+                guard cap > 0.04 else { continue }
+                let b = obsPtr[i].bounds
+                let dx = max(abs(mousePos.x - (b.x + b.z * 0.5)) - b.z * 0.5, 0)
+                let dy = abs(mousePos.y - b.y)
+                if sqrt(dx * dx + dy * dy) < hitRadius {
+                    let spawnCount = max(2, Int(3 + speedNorm * 7))
+                    let clampedX = max(b.x, min(b.x + b.z, mousePos.x))
+                    for _ in 0..<spawnCount {
+                        let x = clampedX + Float.random(in: -20...20) * scale
+                        let y = b.y - Float.random(in: 0...(10.0 * scale * cap))
+                        let vx = mouseVel.x * Float.random(in: 0.30...0.68) + Float.random(in: -110...110) * scale
+                        let vy = -Float.random(in: 95...240) * scale
+                        spawnDebris(
+                            position: SIMD2<Float>(x, y),
+                            velocity: SIMD2<Float>(vx, vy),
+                            sizePoints: Float.random(in: 1.6...4.0),
+                            life: Float.random(in: 0.55...1.25),
+                            canRedeposit: false
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    /// Throws a lively snow fountain forward & upward off Santa's front plow blade as he cuts through snowdrifts.
+    private func spawnSantaPlowSpray(bladeX: Float, direction: Float, scale: Float) {
+        guard viewportSize.x > 1, bladeX >= -20.0 * scale, bladeX <= viewportSize.x + 20.0 * scale else { return }
+        let normX = max(0, min(0.9999, bladeX / viewportSize.x))
+        let bin = min(Int(normX * Float(Self.heightmapBinCount)), Self.heightmapBinCount - 1)
+        let smoothPtr = smoothedBottomBuffer.contents().bindMemory(to: Float.self, capacity: Self.heightmapBinCount)
+
+        // Sample peak snow depth right in front of the blade
+        let b0 = max(0, bin - 2)
+        let b1 = min(Self.heightmapBinCount - 1, bin + 2)
+        var localDepth: Float = 0
+        for i in b0...b1 {
+            localDepth = max(localDepth, smoothPtr[i])
+        }
+
+        // Always kick up a subtle snow dusting off the blade, and a dramatic fountain when cutting deep drifts!
+        let count = localDepth > 0.025 ? max(4, Int(5 + localDepth * 20.0)) : 1
+        let maxDriftPx: Float = (weatherMode == .snow || weatherMode == .blizzard) ? 54.0 * scale : 24.0 * scale
+        let baseY = viewportSize.y - max(4.0 * scale, localDepth * maxDriftPx * 0.55)
+
+        for _ in 0..<count {
+            let x = bladeX + Float.random(in: -8...10) * scale * direction
+            let y = baseY - Float.random(in: 0...(18.0 * scale))
+            let forwardSpeed = Float.random(in: 120...340) * scale * (0.65 + localDepth * 0.75)
+            let liftSpeed = -Float.random(in: 160...420) * scale * (0.60 + localDepth * 0.85)
+            let sizePt = localDepth > 0.05 ? Float.random(in: 2.0...5.6) : Float.random(in: 1.4...2.6)
+            spawnDebris(
+                position: SIMD2<Float>(x, y),
+                velocity: SIMD2<Float>(direction * forwardSpeed, liftSpeed),
+                sizePoints: sizePt,
+                life: Float.random(in: 0.65...1.45),
+                canRedeposit: false
+            )
+        }
+    }
+
+    private func peakBottomDrift() -> Float {
+        let ptr = smoothedBottomBuffer.contents().bindMemory(to: Float.self, capacity: Self.heightmapBinCount)
+        var peak: Float = 0
+        for i in 0..<Self.heightmapBinCount {
+            if ptr[i] > peak { peak = ptr[i] }
+        }
+        return peak
     }
 
     private func stepAndUploadObstacles(deltaTime dt: Float) {
         let interpolated = obstacleInterpolator.step(deltaTime: dt)
+        let entryIDs = obstacleInterpolator.entries.prefix(Self.maxObstacles).map(\.id)
         let count = min(interpolated.count, Self.maxObstacles)
         let dst = obstacleBuffer.contents().bindMemory(to: ObstacleRect.self, capacity: Self.maxObstacles)
         let rawCaps = obstacleCapsBuffer.contents().bindMemory(to: UInt32.self, capacity: Self.maxObstacles)
         let smoothCaps = smoothedCapsBuffer.contents().bindMemory(to: Float.self, capacity: Self.maxObstacles)
 
-        // Preserve existing snow cap height when an obstacle stays in roughly the same place
+        // Preserve existing snow cap height matched cleanly by stable obstacle ID first, then proximity fallback
+        var previousIDs: [UInt64] = activeSlotIDs
         var previousRects: [ObstacleRect] = []
         var previousRawCaps: [UInt32] = []
         var previousSmoothCaps: [Float] = []
@@ -394,15 +674,22 @@ final class SnowRenderer: NSObject, MTKViewDelegate {
 
         for i in 0..<count {
             let newRect = interpolated[i]
+            let newID = i < entryIDs.count ? entryIDs[i] : 0
             dst[i] = newRect
             var matchedRaw: UInt32 = 0
             var matchedSmooth: Float = 0
-            for j in 0..<previousRects.count {
-                let delta = simd_abs(previousRects[j].bounds - newRect.bounds)
-                if delta.x < 24 && delta.y < 24 && delta.z < 28 {
-                    matchedRaw = previousRawCaps[j]
-                    matchedSmooth = previousSmoothCaps[j]
-                    break
+
+            if let prevIdx = previousIDs.firstIndex(of: newID), prevIdx < previousRawCaps.count {
+                matchedRaw = previousRawCaps[prevIdx]
+                matchedSmooth = previousSmoothCaps[prevIdx]
+            } else {
+                for j in 0..<previousRects.count {
+                    let delta = simd_abs(previousRects[j].bounds - newRect.bounds)
+                    if delta.x < 24 && delta.y < 24 && delta.z < 28 {
+                        matchedRaw = previousRawCaps[j]
+                        matchedSmooth = previousSmoothCaps[j]
+                        break
+                    }
                 }
             }
             rawCaps[i] = matchedRaw
@@ -415,10 +702,45 @@ final class SnowRenderer: NSObject, MTKViewDelegate {
                 smoothCaps[i] = 0
             }
         }
+        activeSlotIDs = Array(entryIDs.prefix(count))
         obstacleCount = count
     }
 
-    func clearAccumulation() {
+    func clearAccumulation(animated: Bool = false) {
+        if animated && isSnowing && viewportSize.x > 1 && weatherMode.supportsAccumulation {
+            let scale = Float(mtkView?.window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2.0)
+            let smoothBottom = smoothedBottomBuffer.contents().bindMemory(to: Float.self, capacity: Self.heightmapBinCount)
+            for bin in stride(from: 0, to: Self.heightmapBinCount, by: 4) {
+                let h = smoothBottom[bin]
+                guard h > 0.03 else { continue }
+                let x = (Float(bin) + 0.5) / Float(Self.heightmapBinCount) * viewportSize.x
+                let y = viewportSize.y - h * 40.0 * scale
+                for _ in 0..<3 {
+                    spawnDebris(
+                        position: SIMD2<Float>(x + Float.random(in: -12...12) * scale, y),
+                        velocity: SIMD2<Float>(Float.random(in: 120...340) * scale, -Float.random(in: 140...320) * scale),
+                        sizePoints: Float.random(in: 2.0...4.8),
+                        life: Float.random(in: 0.7...1.4),
+                        canRedeposit: false
+                    )
+                }
+            }
+            let obsPtr = obstacleBuffer.contents().bindMemory(to: ObstacleRect.self, capacity: Self.maxObstacles)
+            let smoothCaps = smoothedCapsBuffer.contents().bindMemory(to: Float.self, capacity: Self.maxObstacles)
+            for i in 0..<obstacleCount where smoothCaps[i] > 0.04 {
+                spawnWindowAvalanche(
+                    bounds: obsPtr[i].bounds,
+                    fullness: smoothCaps[i],
+                    velocityImpulse: SIMD2<Float>(160.0 * scale, -120.0 * scale),
+                    scale: scale,
+                    canRedeposit: false
+                )
+            }
+        }
+
+        if !animated {
+            memset(debrisBuffer.contents(), 0, debrisBuffer.length)
+        }
         memset(bottomHeightmapBuffer.contents(), 0, bottomHeightmapBuffer.length)
         memset(smoothedBottomBuffer.contents(), 0, smoothedBottomBuffer.length)
         memset(obstacleCapsBuffer.contents(), 0, obstacleCapsBuffer.length)
@@ -540,6 +862,19 @@ final class SnowRenderer: NSObject, MTKViewDelegate {
 
         elapsedTime += dt
         stepAndUploadObstacles(deltaTime: dt)
+        spawnCursorSweepDebris(mousePos: mousePos, mouseVel: smoothedMouseVelocity, scale: scale)
+
+        let santaStep = santaState.step(
+            deltaTime: dt,
+            viewportWidth: viewportSize.x,
+            scale: scale,
+            autoEnabled: autoSantaEnabled && accumulationEnabled,
+            peakDrift: peakBottomDrift(),
+            supportsAccumulation: weatherMode.supportsAccumulation
+        )
+        if santaStep.isActive {
+            spawnSantaPlowSpray(bladeX: santaStep.bladeX, direction: santaStep.direction, scale: scale)
+        }
 
         // Occasional realistic lightning flash in Storm mode (disabled automatically under Reduce Motion)
         if weatherMode == .storm && allowLightning {
@@ -570,13 +905,17 @@ final class SnowRenderer: NSObject, MTKViewDelegate {
             readingFocusStrength: readingFocusStrength,
             motionScale: motionScale,
             contrastSoftness: contrastSoftness,
+            santaActive: santaStep.isActive ? 1.0 : 0.0,
+            santaCenterX: santaState.centerX,
+            santaDirection: santaStep.direction,
+            debrisCount: UInt32(Self.maxDebrisCount),
             particleCount: UInt32(activeParticleCount),
             weatherMode: weatherMode.shaderIndex,
             obstacleCount: UInt32(obstacleCount),
             heightmapBins: UInt32(Self.heightmapBinCount)
         )
 
-        // 1. GPU Compute: Particle Physics + Accumulation Smoothing
+        // 1. GPU Compute: Particle Physics + Debris Physics + Accumulation Smoothing
         if let computeEncoder = commandBuffer.makeComputeCommandEncoder() {
             computeEncoder.setComputePipelineState(updatePipeline)
             computeEncoder.setBuffer(particleBuffer, offset: 0, index: 0)
@@ -590,6 +929,20 @@ final class SnowRenderer: NSObject, MTKViewDelegate {
             computeEncoder.dispatchThreads(
                 MTLSize(width: activeParticleCount, height: 1, depth: 1),
                 threadsPerThreadgroup: MTLSize(width: threadsPerGroup, height: 1, depth: 1)
+            )
+
+            computeEncoder.setComputePipelineState(updateDebrisPipeline)
+            computeEncoder.setBuffer(debrisBuffer, offset: 0, index: 0)
+            computeEncoder.setBytes(&uniforms, length: MemoryLayout<WeatherUniforms>.stride, index: 1)
+            computeEncoder.setBuffer(obstacleBuffer, offset: 0, index: 2)
+            computeEncoder.setBuffer(bottomHeightmapBuffer, offset: 0, index: 3)
+            computeEncoder.setBuffer(obstacleCapsBuffer, offset: 0, index: 4)
+            computeEncoder.setBuffer(smoothedBottomBuffer, offset: 0, index: 5)
+
+            let debrisGroup = min(updateDebrisPipeline.maxTotalThreadsPerThreadgroup, 128)
+            computeEncoder.dispatchThreads(
+                MTLSize(width: Self.maxDebrisCount, height: 1, depth: 1),
+                threadsPerThreadgroup: MTLSize(width: debrisGroup, height: 1, depth: 1)
             )
 
             computeEncoder.setComputePipelineState(smoothPipeline)
@@ -609,7 +962,7 @@ final class SnowRenderer: NSObject, MTKViewDelegate {
             computeEncoder.endEncoding()
         }
 
-        // 2. GPU Render: Lightning Glow -> Bottom Drifts -> Obstacle Caps -> Instanced Weather Particles
+        // 2. GPU Render: Lightning -> Drifts -> Caps -> Falling Particles -> Debris Clumps -> Santa Snowplow
         if let renderEncoder = commandBuffer.makeRenderCommandEncoder(descriptor: renderPassDescriptor) {
             if lightningFlash > 0.005 {
                 renderEncoder.setRenderPipelineState(atmospherePipeline)
@@ -650,6 +1003,25 @@ final class SnowRenderer: NSObject, MTKViewDelegate {
                 vertexCount: 6,
                 instanceCount: activeParticleCount
             )
+
+            renderEncoder.setRenderPipelineState(debrisPipeline)
+            renderEncoder.setVertexBuffer(debrisBuffer, offset: 0, index: 0)
+            renderEncoder.setVertexBytes(&uniforms, length: MemoryLayout<WeatherUniforms>.stride, index: 1)
+            renderEncoder.setFragmentBytes(&uniforms, length: MemoryLayout<WeatherUniforms>.stride, index: 0)
+            renderEncoder.drawPrimitives(
+                type: .triangle,
+                vertexStart: 0,
+                vertexCount: 6,
+                instanceCount: Self.maxDebrisCount
+            )
+
+            if santaStep.isActive, let santaTex = santaTexture {
+                renderEncoder.setRenderPipelineState(santaPipeline)
+                renderEncoder.setVertexBytes(&uniforms, length: MemoryLayout<WeatherUniforms>.stride, index: 0)
+                renderEncoder.setFragmentTexture(santaTex, index: 0)
+                renderEncoder.setFragmentBytes(&uniforms, length: MemoryLayout<WeatherUniforms>.stride, index: 0)
+                renderEncoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 6)
+            }
             renderEncoder.endEncoding()
         }
 

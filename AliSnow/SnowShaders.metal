@@ -33,6 +33,19 @@ struct ObstacleRect {
     float pad3;
 };
 
+struct SnowDebris {
+    float2 position;     // Pixel coordinates (top-left origin)
+    float2 velocity;     // Pixels per second
+    float size;          // Logical point radius
+    float life;          // Seconds remaining (> 0 = active)
+    float maxLife;
+    float colorVariant;
+    float rotation;
+    float spinSpeed;
+    float canRedeposit;  // 1.0 = window avalanche chunks pile onto lower windows/ground; 0.0 = cursor/plow spray
+    float pad;
+};
+
 struct WeatherUniforms {
     float2 viewportSize;
     float2 mousePosition;
@@ -49,6 +62,10 @@ struct WeatherUniforms {
     float readingFocusStrength; // 0..1 fades particles smoothly over open app windows
     float motionScale;          // 0.25..1.0 scales speed & turbulence
     float contrastSoftness;     // 0..1 softens contrast & lightning peaks
+    float santaActive;          // 1.0 when Santa snowplow is driving across bottom
+    float santaCenterX;         // Pixel X center of Santa's snowplow truck
+    float santaDirection;       // +1.0 right, -1.0 left
+    uint debrisCount;
     uint particleCount;
     uint weatherMode;
     uint obstacleCount;
@@ -382,20 +399,42 @@ kernel void smoothAccumulation(
             : ((u.accumulationEnabled > 0.5 && mode != MODE_FIREFLIES) ? 0.012 : 1.8);
         val *= exp(-decayRate * dt);
 
-        if (u.cursorEnabled > 0.5 && u.mousePosition.y > u.viewportSize.y - 120.0 * s) {
+        // Enhanced cursor brush: responsive carving + slight directional snow push along bottom drift
+        if (u.cursorEnabled > 0.5 && u.mousePosition.y > u.viewportSize.y - 135.0 * s) {
             float binX = (float(id) + 0.5) / float(u.heightmapBins) * u.viewportSize.x;
             float dx = abs(binX - u.mousePosition.x);
-            float brushRadius = u.cursorRadius * 0.65;
+            float brushRadius = u.cursorRadius * 0.85;
             if (dx < brushRadius) {
                 float brush = 1.0 - (dx / brushRadius);
-                float speedBoost = 1.0 + min(length(u.mouseVelocity) / (450.0 * s), 3.0);
-                val = max(0.0, val - brush * 1.4 * speedBoost * dt);
+                float scoop = brush * brush;
+                float speedBoost = 1.2 + min(length(u.mouseVelocity) / (240.0 * s), 5.5);
+                float removed = min(val, scoop * 3.4 * speedBoost * dt);
+                val = max(0.0, val - removed);
+
+                // Push a small displaced berm slightly ahead of horizontal mouse motion
+                if (removed > 0.002 && abs(u.mouseVelocity.x) > 80.0 * s) {
+                    int pushDir = (u.mouseVelocity.x > 0.0) ? 1 : -1;
+                    int pushBin = clamp(int(id) + pushDir * 3, 0, int(u.heightmapBins) - 1);
+                    atomic_fetch_add_explicit(&bottomHeightmap[pushBin], uint(removed * 0.22 * FIXED_SCALE), memory_order_relaxed);
+                }
+            }
+        }
+
+        // Santa's snowplow blade cleanly scoops the bottom snowdrift as he drives across!
+        if (u.santaActive > 0.5) {
+            float binX = (float(id) + 0.5) / float(u.heightmapBins) * u.viewportSize.x;
+            float bladeFront = u.santaCenterX + u.santaDirection * 70.0 * s;
+            float bladeBack  = u.santaCenterX + u.santaDirection * 24.0 * s;
+            float minX = min(bladeFront, bladeBack);
+            float maxX = max(bladeFront, bladeBack);
+            if (binX >= minX && binX <= maxX) {
+                val = 0.0;
             }
         }
 
         val = clamp(val, 0.0, 1.0);
         atomic_store_explicit(&bottomHeightmap[id], uint(val * FIXED_SCALE), memory_order_relaxed);
-        smoothedBottom[id] = mix(smoothedBottom[id], val, clamp(10.0 * dt, 0.0, 1.0));
+        smoothedBottom[id] = mix(smoothedBottom[id], val, clamp(14.0 * dt, 0.0, 1.0));
     }
 
     if (id < u.obstacleCount) {
@@ -413,16 +452,96 @@ kernel void smoothAccumulation(
             float dx = max(abs(u.mousePosition.x - capCenter.x) - b.z * 0.5, 0.0);
             float dy = abs(u.mousePosition.y - b.y);
             float dist = sqrt(dx * dx + dy * dy);
-            if (dist < u.cursorRadius * 0.45) {
-                float speedBoost = 1.0 + min(length(u.mouseVelocity) / (350.0 * s), 4.0);
-                cap = max(0.0, cap - 1.8 * speedBoost * dt);
+            if (dist < u.cursorRadius * 0.58) {
+                float speedBoost = 1.4 + min(length(u.mouseVelocity) / (220.0 * s), 6.0);
+                cap = max(0.0, cap - 3.6 * speedBoost * dt);
             }
         }
 
         cap = clamp(cap, 0.0, 1.0);
         atomic_store_explicit(&obstacleCaps[id], uint(cap * FIXED_SCALE), memory_order_relaxed);
-        smoothedCaps[id] = mix(smoothedCaps[id], cap, clamp(8.0 * dt, 0.0, 1.0));
+        smoothedCaps[id] = mix(smoothedCaps[id], cap, clamp(12.0 * dt, 0.0, 1.0));
     }
+}
+
+// MARK: - Compute Kernel 3: Physical Snow Clumps / Avalanche / Sweep / Plow Debris
+
+kernel void updateDebris(
+    device SnowDebris *debris [[buffer(0)]],
+    constant WeatherUniforms &u [[buffer(1)]],
+    const device ObstacleRect *obstacles [[buffer(2)]],
+    device atomic_uint *bottomHeightmap [[buffer(3)]],
+    device atomic_uint *obstacleCaps [[buffer(4)]],
+    const device float *smoothedBottom [[buffer(5)]],
+    uint id [[thread_position_in_grid]]
+) {
+    if (id >= u.debrisCount) return;
+
+    SnowDebris d = debris[id];
+    if (d.life <= 0.0) return;
+
+    float dt = clamp(u.deltaTime, 0.0001, 0.05);
+    float s = max(u.backingScale, 1.0);
+
+    // Real gravity, gentle air drag, wind push & tumbling spin
+    float gravity = (u.weatherMode == MODE_SAKURA || u.weatherMode == MODE_AUTUMN) ? 340.0 * s : 760.0 * s;
+    d.velocity.y += gravity * dt;
+    d.velocity.x += u.windStrength * 65.0 * s * dt;
+    d.velocity *= exp(-0.95 * dt);
+
+    float2 prevPos = d.position;
+    d.position += d.velocity * dt;
+    d.rotation += d.spinSpeed * dt;
+    d.life -= dt;
+
+    // Off-screen kill
+    if (d.position.x < -80.0 * s || d.position.x > u.viewportSize.x + 80.0 * s || d.position.y > u.viewportSize.y + 40.0 * s) {
+        d.life = 0.0;
+        debris[id] = d;
+        return;
+    }
+
+    // Falling window snow chunks collide & redeposit onto lower windows and the bottom snowdrift!
+    if (d.canRedeposit > 0.5 && d.velocity.y > 0.0 && u.accumulationEnabled > 0.5) {
+        for (uint i = 0; i < u.obstacleCount; i++) {
+            if (obstacles[i].weight < 0.5) continue;
+            float4 b = obstacles[i].bounds;
+            if (d.position.x >= b.x && d.position.x <= (b.x + b.z)) {
+                float topY = b.y;
+                if (prevPos.y <= topY + 6.0 * s && d.position.y >= topY - 2.0 * s && d.position.y <= topY + 26.0 * s) {
+                    atomic_fetch_add_explicit(&obstacleCaps[i], uint(0.018 * FIXED_SCALE), memory_order_relaxed);
+                    // Small bounce/shatter on 30% of chunks, rest stick cleanly
+                    if (hash11(float(id) * 5.7 + u.time * 11.3) > 0.70 && d.size > 2.4) {
+                        d.position.y = topY - 2.0 * s;
+                        d.velocity.y = -abs(d.velocity.y) * 0.24;
+                        d.velocity.x += (hash11(float(id) + u.time * 19.0) - 0.5) * 140.0 * s;
+                        d.size *= 0.65;
+                        d.canRedeposit = 0.0;
+                        d.life = min(d.life, 0.45);
+                    } else {
+                        d.life = 0.0;
+                    }
+                    debris[id] = d;
+                    return;
+                }
+            }
+        }
+
+        // Bottom snowdrift landing & redeposit
+        float normX = clamp(d.position.x / max(u.viewportSize.x, 1.0), 0.0, 0.9999);
+        uint bin = min(uint(normX * float(u.heightmapBins)), max(u.heightmapBins, 1u) - 1u);
+        float maxDriftPx = (u.weatherMode == MODE_SNOW || u.weatherMode == MODE_BLIZZARD) ? 54.0 * s : 24.0 * s;
+        float floorY = u.viewportSize.y - smoothedBottom[bin] * maxDriftPx;
+        if (d.position.y >= floorY) {
+            float amt = clamp(d.size * 0.0038, 0.005, 0.022);
+            depositHeight(bottomHeightmap, u.heightmapBins, normX, amt);
+            d.life = 0.0;
+        }
+    } else if (d.position.y >= u.viewportSize.y) {
+        d.life = 0.0;
+    }
+
+    debris[id] = d;
 }
 
 // MARK: - Render Pass 1: Instanced Weather Particles (Crisp fwidth AA + Reading Focus)
@@ -837,4 +956,182 @@ fragment float4 atmosphereFragment(
     float3 col = applyComfortColor(float3(0.82, 0.88, 1.0), u.eyeComfort, u.contrastSoftness);
     float a = clamp(glow * 0.24, 0.0, 0.24);
     return linearPremul(col, a);
+}
+
+// MARK: - Render Pass 5: Physical Snow Debris Clumps & Powder Spray
+
+struct DebrisVertexOut {
+    float4 position [[position]];
+    float2 uv;
+    float lifeFrac;
+    float colorVariant;
+    uint mode;
+};
+
+vertex DebrisVertexOut debrisVertex(
+    const device SnowDebris *debris [[buffer(0)]],
+    constant WeatherUniforms &u [[buffer(1)]],
+    uint vid [[vertex_id]],
+    uint iid [[instance_id]]
+) {
+    const float2 quadOffsets[6] = {
+        float2(-1.0, -1.0), float2( 1.0, -1.0), float2(-1.0,  1.0),
+        float2(-1.0,  1.0), float2( 1.0, -1.0), float2( 1.0,  1.0)
+    };
+
+    SnowDebris d = debris[iid];
+    DebrisVertexOut out;
+    if (d.life <= 0.0) {
+        out.position = float4(-2.0, -2.0, 0.0, 1.0);
+        out.uv = float2(0.0);
+        out.lifeFrac = 0.0;
+        out.colorVariant = 0.0;
+        out.mode = u.weatherMode;
+        return out;
+    }
+
+    float s = max(u.backingScale, 1.0);
+    float pxSize = max(d.size * s, 1.5) + 0.75;
+    float2 local = quadOffsets[vid];
+    float c = cos(d.rotation);
+    float sn = sin(d.rotation);
+    // Slightly irregular organic snow clump aspect ratio
+    float2 extent = float2(pxSize * 1.12, pxSize * 0.88);
+    float2 scaled = local * extent;
+    float2 rotated = float2(scaled.x * c - scaled.y * sn, scaled.x * sn + scaled.y * c);
+
+    out.position = float4(toNDC(d.position + rotated, u.viewportSize), 0.0, 1.0);
+    out.uv = local;
+    out.lifeFrac = clamp(d.life / max(d.maxLife, 0.001), 0.0, 1.0);
+    out.colorVariant = d.colorVariant;
+    out.mode = u.weatherMode;
+    return out;
+}
+
+fragment float4 debrisFragment(
+    DebrisVertexOut in [[stage_in]],
+    constant WeatherUniforms &u [[buffer(0)]]
+) {
+    if (in.lifeFrac <= 0.005) discard_fragment();
+
+    // Slightly bumpy organic clump contour with crisp 1px edge
+    float angle = atan2(in.uv.y, in.uv.x);
+    float bump = 0.09 * sin(angle * 3.0 + in.colorVariant * 6.28318);
+    float r = length(in.uv) + bump;
+    float mask = crispStep(0.82, r);
+    if (mask < 0.005) discard_fragment();
+
+    float fade = smoothstep(0.0, 0.22, in.lifeFrac);
+    float comfortAlpha = 1.0 - clamp(u.eyeComfort * 0.32 + u.contrastSoftness * 0.16, 0.0, 0.48);
+
+    float3 col;
+    if (in.mode == MODE_SAKURA) {
+        col = mix(float3(0.98, 0.68, 0.82), float3(1.0, 0.92, 0.96), in.colorVariant);
+    } else if (in.mode == MODE_AUTUMN) {
+        col = mix(float3(0.88, 0.38, 0.16), float3(0.98, 0.76, 0.24), in.colorVariant);
+    } else if (in.mode == MODE_RAIN || in.mode == MODE_STORM) {
+        col = mix(float3(0.70, 0.86, 1.0), float3(0.92, 0.97, 1.0), in.colorVariant);
+    } else {
+        // Snow clump with subtle cool-ice underside shading
+        float shade = clamp(0.65 - in.uv.y * 0.35, 0.0, 1.0);
+        col = mix(float3(0.80, 0.89, 0.98), float3(1.0, 1.0, 1.0), shade);
+    }
+
+    col = applyComfortColor(col, u.eyeComfort, u.contrastSoftness);
+    float a = mask * fade * 0.92 * comfortAlpha;
+    return linearPremul(col, a);
+}
+
+// MARK: - Render Pass 6: Santa's Snowplow Truck
+
+struct SantaVertexOut {
+    float4 position [[position]];
+    float2 uv; // Sprite space 0..1 (flipped horizontally when driving left), extended right for headlight cone
+};
+
+vertex SantaVertexOut santaVertex(
+    constant WeatherUniforms &u [[buffer(0)]],
+    uint vid [[vertex_id]]
+) {
+    const float2 corners[6] = {
+        float2(0.0, 0.0), float2(1.0, 0.0), float2(0.0, 1.0),
+        float2(0.0, 1.0), float2(1.0, 0.0), float2(1.0, 1.0)
+    };
+
+    SantaVertexOut out;
+    if (u.santaActive < 0.5) {
+        out.position = float4(-2.0, -2.0, 0.0, 1.0);
+        out.uv = float2(0.0);
+        return out;
+    }
+
+    float s = max(u.backingScale, 1.0);
+    float truckW = 152.0 * s;
+    float truckH = 76.0 * s;
+    float beamExtra = 96.0 * s; // Extra space in front of the truck for warm headlight cone
+    float bounce = sin(u.time * 16.0) * 1.15 * s;
+
+    float2 c = corners[vid];
+    float localX;
+    float spriteU;
+    if (u.santaDirection >= 0.0) {
+        // Facing right: quad spans [centerX - truckW/2, centerX + truckW/2 + beamExtra]
+        float totalW = truckW + beamExtra;
+        localX = (u.santaCenterX - truckW * 0.5) + c.x * totalW;
+        spriteU = (c.x * totalW) / truckW; // 0..1 on truck, 1..1.63 in headlight zone ahead
+    } else {
+        // Facing left: quad spans [centerX - truckW/2 - beamExtra, centerX + truckW/2]
+        float totalW = truckW + beamExtra;
+        localX = (u.santaCenterX + truckW * 0.5) - c.x * totalW;
+        spriteU = (c.x * totalW) / truckW;
+    }
+
+    float localY = (u.viewportSize.y + 3.0 * s) - c.y * truckH - abs(bounce);
+
+    out.position = float4(toNDC(float2(localX, localY), u.viewportSize), 0.0, 1.0);
+    out.uv = float2(spriteU, 1.0 - c.y); // Metal texture V=0 at top, V=1 at bottom
+    return out;
+}
+
+fragment float4 santaFragment(
+    SantaVertexOut in [[stage_in]],
+    texture2d<float> santaTexture [[texture(0)]],
+    constant WeatherUniforms &u [[buffer(0)]]
+) {
+    if (u.santaActive < 0.5) discard_fragment();
+
+    constexpr sampler texSampler(mag_filter::linear, min_filter::linear, address::clamp_to_edge);
+
+    float4 texCol = float4(0.0);
+    if (in.uv.x >= 0.0 && in.uv.x <= 1.0 && in.uv.y >= 0.0 && in.uv.y <= 1.0) {
+        // santaTexture is bgra8Unorm_srgb (already linear premultiplied when sampled)
+        texCol = santaTexture.sample(texSampler, in.uv);
+    }
+
+    // Warm headlight cone projecting forward from the front headlight (u ~ 0.83, v ~ 0.58)
+    float2 lightOrigin = float2(0.83, 0.58);
+    float2 rel = in.uv - lightOrigin;
+    float beamAlpha = 0.0;
+    if (rel.x > 0.0 && rel.x < 0.78) {
+        float spread = 0.055 + rel.x * 0.34;
+        float distY = abs(rel.y - rel.x * 0.14);
+        float cone = 1.0 - smoothstep(spread * 0.35, spread, distY);
+        float falloff = pow(1.0 - (rel.x / 0.78), 1.65);
+        beamAlpha = cone * falloff * 0.26;
+    }
+
+    // Blinking amber snowplow roof beacon glow (u ~ 0.515, v ~ 0.12)
+    float beaconPulse = 0.35 + 0.65 * pow(0.5 + 0.5 * sin(u.time * 9.5), 2.0);
+    float beaconDist = length((in.uv - float2(0.515, 0.12)) * float2(2.0, 1.0));
+    float beaconGlow = exp(-beaconDist * beaconDist * 38.0) * 0.45 * beaconPulse;
+
+    float4 beamCol = linearPremul(float3(1.0, 0.94, 0.70), beamAlpha);
+    float4 beaconCol = linearPremul(float3(1.0, 0.74, 0.16), beaconGlow);
+
+    // Composite: headlight beam behind truck, truck body in middle, amber beacon glow on top
+    float4 combined = texCol + beamCol * (1.0 - texCol.a);
+    combined = beaconCol + combined * (1.0 - beaconCol.a * 0.45);
+
+    if (combined.a < 0.005) discard_fragment();
+    return combined;
 }

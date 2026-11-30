@@ -162,6 +162,13 @@ struct SettingsView: View {
                     .disabled(!settings.accumulationEnabled)
                 Toggle("Land on Finder Desktop Folders", isOn: $settings.desktopFoldersEnabled)
                     .disabled(!settings.accumulationEnabled)
+                Divider().opacity(0.25)
+                Toggle("Auto Santa Snowplow (Clears Deep Drifts)", isOn: $settings.autoSantaEnabled)
+                    .disabled(!settings.accumulationEnabled)
+                Text("Santa drives his red snowplow across the bottom edge when drifts build up, or anytime from the Menu Bar HUD.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
             }
 
             settingsCard(title: "Finder Desktop Folders Access") {
@@ -218,7 +225,12 @@ struct SettingsView: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
                 Spacer()
-                Button("Clear Accumulation Now") {
+                Button("Send Santa") {
+                    overlayManager.summonSanta()
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                Button("Sweep All") {
                     overlayManager.clearAccumulation()
                 }
                 .buttonStyle(.bordered)

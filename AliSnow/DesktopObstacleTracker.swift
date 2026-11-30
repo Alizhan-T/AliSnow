@@ -19,7 +19,13 @@ struct TrackedObstacle: Equatable, Sendable {
     var rect: ObstacleRect
 }
 
-/// Pure per-frame obstacle interpolator so Reading Focus & snow caps glide smoothly when windows move or close.
+enum ObstacleDislodgementEvent: Equatable, Sendable {
+    case disappeared(id: UInt64, bounds: SIMD4<Float>)
+    case movedRapidly(id: UInt64, bounds: SIMD4<Float>, velocityHint: SIMD2<Float>)
+}
+
+/// Pure per-frame obstacle interpolator so Reading Focus & snow caps glide smoothly when windows move or close,
+/// while reporting exact window-close and window-shake events for falling snow physics.
 struct ObstacleInterpolator: Sendable {
     struct Entry: Equatable, Sendable {
         var id: UInt64
@@ -35,7 +41,9 @@ struct ObstacleInterpolator: Sendable {
         self.maxCount = maxCount
     }
 
-    mutating func updateTargets(_ incoming: [TrackedObstacle]) {
+    @discardableResult
+    mutating func updateTargets(_ incoming: [TrackedObstacle], rapidMoveThresholdPx: Float = 36.0) -> [ObstacleDislodgementEvent] {
+        var events: [ObstacleDislodgementEvent] = []
         var incomingByID: [UInt64: ObstacleRect] = [:]
         for item in incoming.prefix(maxCount) {
             incomingByID[item.id] = item.rect
@@ -44,10 +52,21 @@ struct ObstacleInterpolator: Sendable {
         // Update existing entries or mark missing ones for smooth fade-out
         for i in entries.indices {
             let id = entries[i].id
+            let wasActive = entries[i].active
             if let nextRect = incomingByID.removeValue(forKey: id) {
+                let oldBounds = entries[i].target.bounds
+                let dx = nextRect.bounds.x - oldBounds.x
+                let dy = nextRect.bounds.y - oldBounds.y
+                let moveDist = abs(dx) + abs(dy)
+                if wasActive && moveDist >= rapidMoveThresholdPx {
+                    events.append(.movedRapidly(id: id, bounds: entries[i].current.bounds, velocityHint: SIMD2<Float>(dx, dy)))
+                }
                 entries[i].target = nextRect
                 entries[i].active = true
             } else {
+                if wasActive {
+                    events.append(.disappeared(id: id, bounds: entries[i].current.bounds))
+                }
                 entries[i].active = false
                 entries[i].target.weight = 0.0
             }
@@ -60,6 +79,8 @@ struct ObstacleInterpolator: Sendable {
             initial.weight = 0.05
             entries.append(Entry(id: item.id, current: initial, target: item.rect, active: true))
         }
+
+        return events
     }
 
     mutating func step(deltaTime dt: Float) -> [ObstacleRect] {

@@ -296,8 +296,14 @@ struct MenuBarHUDView: View {
         return "\(arrow) \(String(format: "%.1f", abs(w)))"
     }
 
+    private let quickGridColumns = [
+        GridItem(.flexible(), spacing: 7),
+        GridItem(.flexible(), spacing: 7),
+        GridItem(.flexible(), spacing: 7)
+    ]
+
     private var quickActionsRow: some View {
-        HStack(spacing: 6) {
+        LazyVGrid(columns: quickGridColumns, spacing: 7) {
             quickPillToggle(
                 title: "Comfort",
                 symbol: "eye.fill",
@@ -323,13 +329,38 @@ struct MenuBarHUDView: View {
             )
 
             Button {
+                overlayManager.summonSanta()
+            } label: {
+                VStack(spacing: 3) {
+                    Image(systemName: "car.side.fill")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(Color(red: 1.0, green: 0.42, blue: 0.40))
+                    Text("Santa")
+                        .font(.system(size: 10, weight: .medium, design: .rounded))
+                }
+                .foregroundStyle(.primary)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 7)
+                .background(
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .fill(Color.red.opacity(0.14))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                .strokeBorder(Color.red.opacity(0.35), lineWidth: 0.8)
+                        )
+                )
+            }
+            .buttonStyle(.plain)
+            .help("Send Santa's snowplow truck across the bottom of the screen")
+
+            Button {
                 overlayManager.clearAccumulation()
             } label: {
                 VStack(spacing: 3) {
                     Image(systemName: "sparkles.rectangle.stack")
                         .font(.system(size: 12, weight: .semibold))
                     Text("Sweep")
-                        .font(.system(size: 9.5, weight: .medium, design: .rounded))
+                        .font(.system(size: 10, weight: .medium, design: .rounded))
                 }
                 .foregroundStyle(.primary)
                 .frame(maxWidth: .infinity)
@@ -344,7 +375,7 @@ struct MenuBarHUDView: View {
                 )
             }
             .buttonStyle(.plain)
-            .help("Clear accumulated snowdrifts and surface caps")
+            .help("Gust away all accumulated snowdrifts and surface caps")
         }
     }
 

@@ -173,12 +173,91 @@ final class AliSnowLogicTests: XCTestCase {
         XCTAssertEqual(frame[0].bounds.x, 300, accuracy: 2.0)
         XCTAssertGreaterThan(frame[0].weight, 0.9)
 
-        // Close window -> fades out smoothly and gets evicted
-        interpolator.updateTargets([])
+        // Close window -> emits disappeared event, fades out smoothly and gets evicted
+        let closeEvents = interpolator.updateTargets([])
+        XCTAssertEqual(closeEvents.count, 1)
+        if case .disappeared(let id, _) = closeEvents[0] {
+            XCTAssertEqual(id, 42)
+        } else {
+            XCTFail("Expected .disappeared event when closing tracked window")
+        }
         for _ in 0..<60 {
             frame = interpolator.step(deltaTime: 1.0 / 60.0)
         }
         XCTAssertTrue(frame.isEmpty)
+    }
+
+    func testObstacleInterpolatorRapidMoveEmitsShakeEvent() {
+        var interpolator = ObstacleInterpolator(maxCount: 8)
+        let r1 = ObstacleRect(bounds: SIMD4<Float>(100, 100, 500, 300), kind: 0, weight: 1.0)
+        _ = interpolator.updateTargets([TrackedObstacle(id: 7, rect: r1)])
+        _ = interpolator.step(deltaTime: 1.0 / 60.0)
+
+        let r2 = ObstacleRect(bounds: SIMD4<Float>(220, 100, 500, 300), kind: 0, weight: 1.0)
+        let events = interpolator.updateTargets([TrackedObstacle(id: 7, rect: r2)], rapidMoveThresholdPx: 30)
+        XCTAssertEqual(events.count, 1)
+        if case .movedRapidly(let id, _, let hint) = events[0] {
+            XCTAssertEqual(id, 7)
+            XCTAssertEqual(hint.x, 120, accuracy: 0.1)
+        } else {
+            XCTFail("Expected .movedRapidly event on fast window drag")
+        }
+    }
+
+    // MARK: - Santa Snowplow Tests
+
+    func testSantaPlowAutoTriggerTraversalAndSprite() {
+        var santa = SantaPlowState()
+        santa.cooldownRemaining = 0
+
+        // Below threshold -> stays idle
+        let idle = santa.step(
+            deltaTime: 1.0 / 60.0,
+            viewportWidth: 2880,
+            scale: 2.0,
+            autoEnabled: true,
+            peakDrift: 0.15,
+            supportsAccumulation: true
+        )
+        XCTAssertFalse(idle.isActive)
+
+        // Above threshold -> automatically dispatches
+        let start = santa.step(
+            deltaTime: 1.0 / 60.0,
+            viewportWidth: 2880,
+            scale: 2.0,
+            autoEnabled: true,
+            peakDrift: 0.55,
+            supportsAccumulation: true
+        )
+        XCTAssertTrue(start.isActive)
+        XCTAssertTrue(start.startedNewPass)
+
+        // Advance until Santa crosses the entire screen
+        var finished = false
+        for _ in 0..<900 {
+            let res = santa.step(
+                deltaTime: 1.0 / 30.0,
+                viewportWidth: 2880,
+                scale: 2.0,
+                autoEnabled: true,
+                peakDrift: 0.10,
+                supportsAccumulation: true
+            )
+            if res.finishedPass {
+                finished = true
+                break
+            }
+        }
+        XCTAssertTrue(finished)
+        XCTAssertFalse(santa.isActive)
+        XCTAssertGreaterThan(santa.cooldownRemaining, 0)
+
+        // Verify procedural sprite renders crisply
+        let img = SantaPlowSprite.renderSpriteImage(width: 512, height: 256)
+        XCTAssertNotNil(img)
+        XCTAssertEqual(img?.width, 512)
+        XCTAssertEqual(img?.height, 256)
     }
 
     // MARK: - Native Pixel Size Tests

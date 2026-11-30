@@ -162,6 +162,7 @@ final class AppSettings: ObservableObject {
         static let eyeComfort = "AliSnow.eyeComfort"
         static let readingFocusEnabled = "AliSnow.readingFocusEnabled"
         static let autoComfortEnabled = "AliSnow.autoComfortEnabled"
+        static let autoSantaEnabled = "AliSnow.autoSantaEnabled"
     }
 
     private let defaults: UserDefaults
@@ -211,6 +212,9 @@ final class AppSettings: ObservableObject {
     @Published var autoComfortEnabled: Bool {
         didSet { defaults.set(autoComfortEnabled, forKey: Keys.autoComfortEnabled) }
     }
+    @Published var autoSantaEnabled: Bool {
+        didSet { defaults.set(autoSantaEnabled, forKey: Keys.autoSantaEnabled) }
+    }
     @Published var launchAtLogin: Bool {
         didSet { updateLaunchAtLogin(launchAtLogin) }
     }
@@ -233,6 +237,7 @@ final class AppSettings: ObservableObject {
         self.eyeComfort = defaults.object(forKey: Keys.eyeComfort) as? Double ?? 0.35
         self.readingFocusEnabled = defaults.object(forKey: Keys.readingFocusEnabled) as? Bool ?? true
         self.autoComfortEnabled = defaults.object(forKey: Keys.autoComfortEnabled) as? Bool ?? true
+        self.autoSantaEnabled = defaults.object(forKey: Keys.autoSantaEnabled) as? Bool ?? true
         self.launchAtLogin = syncLaunchAtLogin ? (SMAppService.mainApp.status == .enabled) : false
     }
 
@@ -256,6 +261,7 @@ final class AppSettings: ObservableObject {
         eyeComfort = 0.35
         readingFocusEnabled = true
         autoComfortEnabled = true
+        autoSantaEnabled = true
     }
 
     private func updateLaunchAtLogin(_ enabled: Bool) {
