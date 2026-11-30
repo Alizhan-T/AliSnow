@@ -333,26 +333,27 @@ struct MenuBarHUDView: View {
                 overlayManager.summonSanta()
             } label: {
                 VStack(spacing: 3) {
-                    Image(systemName: "car.side.fill")
+                    Image(systemName: settings.weatherMode.vehicleSymbolName)
                         .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(Color(red: 1.0, green: 0.42, blue: 0.40))
-                    Text("Santa")
+                        .foregroundStyle(settings.weatherMode.vehicleAccentColor)
+                    Text(settings.weatherMode.vehicleTitle)
                         .font(.system(size: 10, weight: .medium, design: .rounded))
+                        .lineLimit(1)
                 }
                 .foregroundStyle(.primary)
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 7)
                 .background(
                     RoundedRectangle(cornerRadius: 10, style: .continuous)
-                        .fill(Color.red.opacity(0.14))
+                        .fill(settings.weatherMode.vehicleAccentColor.opacity(0.14))
                         .overlay(
                             RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                .strokeBorder(Color.red.opacity(0.35), lineWidth: 0.8)
+                                .strokeBorder(settings.weatherMode.vehicleAccentColor.opacity(0.38), lineWidth: 0.8)
                         )
                 )
             }
             .buttonStyle(.plain)
-            .help("Send Santa's snowplow truck across the bottom of the screen")
+            .help(settings.weatherMode.vehicleHelpText)
 
             Button {
                 overlayManager.clearAccumulation()

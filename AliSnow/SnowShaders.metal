@@ -1152,6 +1152,8 @@ fragment float4 debrisFragment(
         col = mix(float3(0.88, 0.38, 0.16), float3(0.98, 0.76, 0.24), in.colorVariant);
     } else if (in.mode == MODE_RAIN || in.mode == MODE_STORM) {
         col = mix(float3(0.70, 0.86, 1.0), float3(0.92, 0.97, 1.0), in.colorVariant);
+    } else if (in.mode == MODE_FIREFLIES) {
+        col = mix(float3(1.0, 0.88, 0.42), float3(0.62, 0.96, 0.76), in.colorVariant);
     } else {
         float shade = clamp(0.65 - in.uv.y * 0.35 + (-sdf) * 0.6, 0.0, 1.0);
         col = mix(float3(0.79, 0.89, 0.98), float3(1.0, 1.0, 1.0), shade);
@@ -1162,7 +1164,7 @@ fragment float4 debrisFragment(
     return linearPremul(col, a);
 }
 
-// MARK: - Render Pass 6: Santa's Snowplow Truck
+// MARK: - Render Pass 6: Themed Bottom-Edge Weather Vehicle
 
 struct SantaVertexOut {
     float4 position [[position]];
@@ -1188,8 +1190,10 @@ vertex SantaVertexOut santaVertex(
     float s = max(u.backingScale, 1.0);
     float truckW = 152.0 * s;
     float truckH = 76.0 * s;
-    float beamExtra = 96.0 * s; // Extra space in front of the truck for warm headlight cone
-    float bounce = sin(u.time * 16.0) * 1.15 * s;
+    float beamExtra = 96.0 * s; // Extra space in front of the vehicle for warm headlight cone
+    float bounceFreq = (u.weatherMode == MODE_FIREFLIES) ? 10.0 : 16.0;
+    float bounceAmp = (u.weatherMode == MODE_FIREFLIES) ? 0.75 : 1.15;
+    float bounce = sin(u.time * bounceFreq) * bounceAmp * s;
 
     float2 c = corners[vid];
     float localX;
@@ -1198,7 +1202,7 @@ vertex SantaVertexOut santaVertex(
         // Facing right: quad spans [centerX - truckW/2, centerX + truckW/2 + beamExtra]
         float totalW = truckW + beamExtra;
         localX = (u.santaCenterX - truckW * 0.5) + c.x * totalW;
-        spriteU = (c.x * totalW) / truckW; // 0..1 on truck, 1..1.63 in headlight zone ahead
+        spriteU = (c.x * totalW) / truckW; // 0..1 on vehicle, 1..1.63 in headlight zone ahead
     } else {
         // Facing left: quad spans [centerX - truckW/2 - beamExtra, centerX + truckW/2]
         float totalW = truckW + beamExtra;
@@ -1228,8 +1232,57 @@ fragment float4 santaFragment(
         texCol = santaTexture.sample(texSampler, in.uv);
     }
 
-    // Warm headlight cone projecting forward from the front headlight (u ~ 0.83, v ~ 0.58)
+    // Per-vehicle headlight cone & accent glow
     float2 lightOrigin = float2(0.83, 0.58);
+    float beamStrength = 0.26;
+    float3 beamRGB = float3(1.0, 0.94, 0.70);
+    float2 accentOrigin = float2(0.515, 0.12);
+    float accentStrength = 0.45;
+    float3 accentRGB = float3(1.0, 0.74, 0.16);
+    float accentSharpness = 38.0;
+
+    if (u.weatherMode == MODE_SAKURA) {
+        lightOrigin = float2(0.87, 0.62);
+        beamStrength = 0.20;
+        beamRGB = float3(1.0, 0.96, 0.84);
+        // Gentle warm cherry-lantern glow behind the cab
+        accentOrigin = float2(0.56, 0.28);
+        accentStrength = 0.26 * (0.85 + 0.15 * sin(u.time * 3.5));
+        accentRGB = float3(1.0, 0.72, 0.82);
+        accentSharpness = 52.0;
+    } else if (u.weatherMode == MODE_AUTUMN) {
+        lightOrigin = float2(0.84, 0.59);
+        beamStrength = 0.26;
+        // Blinking amber utility work beacon
+        float pulse = 0.35 + 0.65 * pow(0.5 + 0.5 * sin(u.time * 9.5), 2.0);
+        accentOrigin = float2(0.555, 0.12);
+        accentStrength = 0.45 * pulse;
+        accentRGB = float3(1.0, 0.72, 0.14);
+        accentSharpness = 38.0;
+    } else if (u.weatherMode == MODE_RAIN || u.weatherMode == MODE_STORM) {
+        lightOrigin = float2(0.90, 0.62);
+        beamStrength = 0.34;
+        beamRGB = float3(1.0, 0.96, 0.80);
+        // Steady illuminated yellow TAXI roof sign
+        accentOrigin = float2(0.51, 0.22);
+        accentStrength = 0.36;
+        accentRGB = float3(1.0, 0.88, 0.32);
+        accentSharpness = 34.0;
+    } else if (u.weatherMode == MODE_FIREFLIES) {
+        lightOrigin = float2(0.88, 0.65);
+        beamStrength = 0.38;
+        beamRGB = float3(1.0, 0.90, 0.56);
+        // Cozy glowing warm camper roof lantern & windows
+        accentOrigin = float2(0.59, 0.16);
+        accentStrength = 0.32 * (0.82 + 0.18 * sin(u.time * 3.0));
+        accentRGB = float3(1.0, 0.84, 0.38);
+        accentSharpness = 42.0;
+    } else {
+        // Snow / Blizzard: blinking amber snowplow roof beacon
+        float beaconPulse = 0.35 + 0.65 * pow(0.5 + 0.5 * sin(u.time * 9.5), 2.0);
+        accentStrength = 0.45 * beaconPulse;
+    }
+
     float2 rel = in.uv - lightOrigin;
     float beamAlpha = 0.0;
     if (rel.x > 0.0 && rel.x < 0.78) {
@@ -1237,20 +1290,18 @@ fragment float4 santaFragment(
         float distY = abs(rel.y - rel.x * 0.14);
         float cone = 1.0 - smoothstep(spread * 0.35, spread, distY);
         float falloff = pow(1.0 - (rel.x / 0.78), 1.65);
-        beamAlpha = cone * falloff * 0.26;
+        beamAlpha = cone * falloff * beamStrength;
     }
 
-    // Blinking amber snowplow roof beacon glow (u ~ 0.515, v ~ 0.12)
-    float beaconPulse = 0.35 + 0.65 * pow(0.5 + 0.5 * sin(u.time * 9.5), 2.0);
-    float beaconDist = length((in.uv - float2(0.515, 0.12)) * float2(2.0, 1.0));
-    float beaconGlow = exp(-beaconDist * beaconDist * 38.0) * 0.45 * beaconPulse;
+    float accentDist = length((in.uv - accentOrigin) * float2(2.0, 1.0));
+    float accentGlow = exp(-accentDist * accentDist * accentSharpness) * accentStrength;
 
-    float4 beamCol = linearPremul(float3(1.0, 0.94, 0.70), beamAlpha);
-    float4 beaconCol = linearPremul(float3(1.0, 0.74, 0.16), beaconGlow);
+    float4 beamCol = linearPremul(beamRGB, beamAlpha);
+    float4 accentCol = linearPremul(accentRGB, accentGlow);
 
-    // Composite: headlight beam behind truck, truck body in middle, amber beacon glow on top
+    // Composite: headlight beam behind vehicle, vehicle body in middle, roof/lantern glow on top
     float4 combined = texCol + beamCol * (1.0 - texCol.a);
-    combined = beaconCol + combined * (1.0 - beaconCol.a * 0.45);
+    combined = accentCol + combined * (1.0 - accentCol.a * 0.45);
 
     if (combined.a < 0.005) discard_fragment();
     return combined;
