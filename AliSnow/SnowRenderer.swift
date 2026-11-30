@@ -32,6 +32,7 @@ struct SnowDebris {
 struct WeatherUniforms {
     var viewportSize: SIMD2<Float>
     var mousePosition: SIMD2<Float>
+    var prevMousePosition: SIMD2<Float>
     var mouseVelocity: SIMD2<Float>
     var deltaTime: Float
     var time: Float
@@ -539,64 +540,77 @@ final class SnowRenderer: NSObject, MTKViewDelegate {
         }
     }
 
-    /// Spawns directional powder spray & snow clumps kicked up when sweeping cursor through drifts or folder/window caps.
-    private func spawnCursorSweepDebris(mousePos: SIMD2<Float>, mouseVel: SIMD2<Float>, scale: Float) {
+    /// Spawns directional powder spray & snow clumps along the continuous cursor swipe segment [prevMouse, mousePos].
+    private func spawnCursorSweepDebris(prevMouse: SIMD2<Float>, mousePos: SIMD2<Float>, mouseVel: SIMD2<Float>, scale: Float) {
         guard cursorInteractionEnabled && accumulationEnabled && weatherMode.supportsAccumulation else { return }
+        let stepDist = simd_length(mousePos - prevMouse)
         let speed = simd_length(mouseVel)
-        guard speed > 55.0 * scale else { return }
+        guard stepDist > 2.0 * scale || speed > 40.0 * scale else { return }
 
-        let speedNorm = min(speed / (750.0 * scale), 1.0)
+        let speedNorm = min(max(speed / (650.0 * scale), stepDist / (30.0 * scale)), 1.0)
+        let samples = max(1, min(6, Int(ceil(stepDist / (24.0 * scale)))))
 
-        // 1. Check bottom snowdrift near cursor
-        if mousePos.y > viewportSize.y - 130.0 * scale && viewportSize.x > 1 {
-            let normX = max(0, min(0.9999, mousePos.x / viewportSize.x))
-            let bin = min(Int(normX * Float(Self.heightmapBinCount)), Self.heightmapBinCount - 1)
-            let smoothPtr = smoothedBottomBuffer.contents().bindMemory(to: Float.self, capacity: Self.heightmapBinCount)
-            let driftH = smoothPtr[bin]
-            if driftH > 0.025 {
-                let spawnCount = max(2, Int(Float(4 + Int(speedNorm * 10)) * min(1.0, driftH * 2.2)))
+        // 1. Sample along cursor swipe segment through bottom snowdrift
+        if min(prevMouse.y, mousePos.y) > viewportSize.y - 160.0 * scale || max(prevMouse.y, mousePos.y) > viewportSize.y - 160.0 * scale {
+            if viewportSize.x > 1 {
+                let smoothPtr = smoothedBottomBuffer.contents().bindMemory(to: Float.self, capacity: Self.heightmapBinCount)
                 let maxDriftPx: Float = (weatherMode == .snow || weatherMode == .blizzard) ? 54.0 * scale : 24.0 * scale
-                let surfaceY = viewportSize.y - driftH * maxDriftPx
-                for _ in 0..<spawnCount {
-                    let x = mousePos.x + Float.random(in: -28...28) * scale
-                    let y = min(viewportSize.y - 2.0 * scale, surfaceY + Float.random(in: -6...14) * scale)
-                    let vx = mouseVel.x * Float.random(in: 0.28...0.65) + Float.random(in: -120...120) * scale
-                    let vy = -Float.random(in: 110...310) * scale * (0.55 + 0.65 * speedNorm)
-                    spawnDebris(
-                        position: SIMD2<Float>(x, y),
-                        velocity: SIMD2<Float>(vx, vy),
-                        sizePoints: Float.random(in: 1.6...4.4),
-                        life: Float.random(in: 0.55...1.25),
-                        canRedeposit: false
-                    )
+                for stepIdx in 0..<samples {
+                    let frac = Float(stepIdx + 1) / Float(samples)
+                    let pt = simd_mix(prevMouse, mousePos, SIMD2<Float>(repeating: frac))
+                    let normX = max(0, min(0.9999, pt.x / viewportSize.x))
+                    let bin = min(Int(normX * Float(Self.heightmapBinCount)), Self.heightmapBinCount - 1)
+                    let driftH = smoothPtr[bin]
+                    if driftH > 0.02 {
+                        let surfaceY = viewportSize.y - driftH * maxDriftPx
+                        let spawnCount = max(2, Int(Float(3 + Int(speedNorm * 6)) * min(1.0, driftH * 2.5)))
+                        for _ in 0..<spawnCount {
+                            let x = pt.x + Float.random(in: -22...22) * scale
+                            let y = min(viewportSize.y - 2.0 * scale, surfaceY + Float.random(in: -8...12) * scale)
+                            let vx = mouseVel.x * Float.random(in: 0.35...0.75) + Float.random(in: -140...140) * scale
+                            let vy = -Float.random(in: 140...360) * scale * (0.55 + 0.65 * speedNorm)
+                            spawnDebris(
+                                position: SIMD2<Float>(x, y),
+                                velocity: SIMD2<Float>(vx, vy),
+                                sizePoints: Float.random(in: 2.0...5.2),
+                                life: Float.random(in: 0.6...1.35),
+                                canRedeposit: false
+                            )
+                        }
+                    }
                 }
             }
         }
 
-        // 2. Check window / Finder folder snow caps near cursor
+        // 2. Check window / Finder folder snow caps swept by the cursor segment
         if obstacleCount > 0 {
             let obsPtr = obstacleBuffer.contents().bindMemory(to: ObstacleRect.self, capacity: Self.maxObstacles)
             let smoothCaps = smoothedCapsBuffer.contents().bindMemory(to: Float.self, capacity: Self.maxObstacles)
-            let hitRadius = cursorRadiusPoints * 0.58 * scale
+            let hitRadius = cursorRadiusPoints * 0.62 * scale
             for i in 0..<obstacleCount {
                 let cap = smoothCaps[i]
-                guard cap > 0.04 else { continue }
+                guard cap > 0.03 else { continue }
                 let b = obsPtr[i].bounds
-                let dx = max(abs(mousePos.x - (b.x + b.z * 0.5)) - b.z * 0.5, 0)
-                let dy = abs(mousePos.y - b.y)
+                let capCenter = SIMD2<Float>(b.x + b.z * 0.5, b.y)
+                let ab = mousePos - prevMouse
+                let abLenSq = simd_dot(ab, ab)
+                let t = abLenSq > 0.0001 ? max(0, min(1, simd_dot(capCenter - prevMouse, ab) / abLenSq)) : 1.0
+                let closest = prevMouse + ab * t
+                let dx = max(abs(closest.x - capCenter.x) - b.z * 0.5, 0)
+                let dy = abs(closest.y - b.y)
                 if sqrt(dx * dx + dy * dy) < hitRadius {
-                    let spawnCount = max(2, Int(3 + speedNorm * 7))
-                    let clampedX = max(b.x, min(b.x + b.z, mousePos.x))
+                    let spawnCount = max(4, Int(5 + speedNorm * 12))
+                    let clampedX = max(b.x, min(b.x + b.z, closest.x))
                     for _ in 0..<spawnCount {
-                        let x = clampedX + Float.random(in: -20...20) * scale
-                        let y = b.y - Float.random(in: 0...(10.0 * scale * cap))
-                        let vx = mouseVel.x * Float.random(in: 0.30...0.68) + Float.random(in: -110...110) * scale
-                        let vy = -Float.random(in: 95...240) * scale
+                        let x = clampedX + Float.random(in: -32...32) * scale
+                        let y = b.y - Float.random(in: 0...(12.0 * scale * cap))
+                        let vx = mouseVel.x * Float.random(in: 0.35...0.75) + Float.random(in: -130...130) * scale
+                        let vy = -Float.random(in: 95...260) * scale
                         spawnDebris(
                             position: SIMD2<Float>(x, y),
                             velocity: SIMD2<Float>(vx, vy),
-                            sizePoints: Float.random(in: 1.6...4.0),
-                            life: Float.random(in: 0.55...1.25),
+                            sizePoints: Float.random(in: 2.0...4.8),
+                            life: Float.random(in: 0.65...1.45),
                             canRedeposit: false
                         )
                     }
@@ -848,13 +862,14 @@ final class SnowRenderer: NSObject, MTKViewDelegate {
 
         let scale = Float(backingScaleCG)
         let mousePos = currentMousePositionInPixels(in: view, scale: scale)
+        let prevMouse = lastMousePosition ?? mousePos
 
         if let prev = lastMousePosition {
             let rawVel = (mousePos - prev) / max(dt, 0.001)
             let rawLen = simd_length(rawVel)
-            let clampedSpeed = min(rawLen, 2200.0 * scale)
+            let clampedSpeed = min(rawLen, 2600.0 * scale)
             let clampedVel = rawLen > 0.001 ? (rawVel / rawLen) * clampedSpeed : .zero
-            smoothedMouseVelocity = simd_mix(smoothedMouseVelocity, clampedVel, SIMD2<Float>(repeating: 0.35))
+            smoothedMouseVelocity = simd_mix(smoothedMouseVelocity, clampedVel, SIMD2<Float>(repeating: 0.45))
         } else {
             smoothedMouseVelocity = .zero
         }
@@ -862,7 +877,7 @@ final class SnowRenderer: NSObject, MTKViewDelegate {
 
         elapsedTime += dt
         stepAndUploadObstacles(deltaTime: dt)
-        spawnCursorSweepDebris(mousePos: mousePos, mouseVel: smoothedMouseVelocity, scale: scale)
+        spawnCursorSweepDebris(prevMouse: prevMouse, mousePos: mousePos, mouseVel: smoothedMouseVelocity, scale: scale)
 
         let santaStep = santaState.step(
             deltaTime: dt,
@@ -892,6 +907,7 @@ final class SnowRenderer: NSObject, MTKViewDelegate {
         var uniforms = WeatherUniforms(
             viewportSize: viewportSize,
             mousePosition: mousePos,
+            prevMousePosition: prevMouse,
             mouseVelocity: smoothedMouseVelocity,
             deltaTime: dt,
             time: elapsedTime,

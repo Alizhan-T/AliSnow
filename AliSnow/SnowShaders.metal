@@ -49,6 +49,7 @@ struct SnowDebris {
 struct WeatherUniforms {
     float2 viewportSize;
     float2 mousePosition;
+    float2 prevMousePosition;
     float2 mouseVelocity;
     float deltaTime;
     float time;
@@ -99,6 +100,71 @@ static inline float3 srgbToLinear(float3 srgb) {
 static inline float4 linearPremul(float3 srgbColor, float alpha) {
     float a = clamp(alpha, 0.0, 1.0);
     return float4(srgbToLinear(srgbColor) * a, a);
+}
+
+static inline float2 closestPointOnSegment(float2 p, float2 a, float2 b) {
+    float2 ab = b - a;
+    float lenSq = dot(ab, ab);
+    if (lenSq < 0.0001) return b;
+    float t = clamp(dot(p - a, ab) / lenSq, 0.0, 1.0);
+    return a + ab * t;
+}
+
+static inline float sdSegment(float2 p, float2 a, float2 b) {
+    float2 pa = p - a;
+    float2 ba = b - a;
+    float h = clamp(dot(pa, ba) / max(dot(ba, ba), 0.0001), 0.0, 1.0);
+    return length(pa - ba * h);
+}
+
+/// 6-fold dendritic snowflake crystal SDF (negative inside crystal arms, positive outside).
+static inline float sdSnowflakeCrystal(float2 uv, float variant) {
+    float r = length(uv);
+    float angle = atan2(uv.y, uv.x);
+    // Fold into 60-degree wedge (6 arms) and mirror symmetrically across arm centerline
+    const float sector = 1.04719755; // pi / 3
+    float folded = abs(fmod(angle + 3.14159265 + sector * 0.5, sector) - sector * 0.5);
+    float2 q = float2(cos(folded), sin(folded)) * r;
+
+    // 1. Main crystal arm from center to tip
+    float armThick = mix(0.055, 0.082, variant);
+    float dMain = sdSegment(q, float2(0.0, 0.0), float2(0.86, 0.0)) - armThick * (1.0 - 0.35 * q.x);
+
+    // 2. Two angled V-branches sprouting at 55 degrees along each arm
+    float2 branchDir = float2(0.57358, 0.81915);
+    float b1Start = mix(0.30, 0.38, variant);
+    float b1Len   = mix(0.28, 0.36, variant);
+    float dBranch1 = sdSegment(q, float2(b1Start, 0.0), float2(b1Start, 0.0) + branchDir * b1Len) - armThick * 0.78;
+
+    float b2Start = mix(0.56, 0.62, variant);
+    float b2Len   = mix(0.18, 0.24, variant);
+    float dBranch2 = sdSegment(q, float2(b2Start, 0.0), float2(b2Start, 0.0) + branchDir * b2Len) - armThick * 0.66;
+
+    // 3. Delicate hexagonal center core plate
+    float hexR = mix(0.18, 0.25, variant);
+    float dHex = max(q.x * 0.866025 + q.y * 0.5, q.y) - hexR;
+
+    return min(min(dMain, dHex), min(dBranch1, dBranch2));
+}
+
+/// Organic irregular cottony snow-fluff silhouette (asymmetrical multi-lobe flake, never a circle).
+static inline float sdSnowFluff(float2 uv, float variant) {
+    float r = length(uv);
+    float a = atan2(uv.y, uv.x);
+    float p = variant * 6.28318;
+    // Irregular multi-harmonic contour + 6 subtle crystalline notches
+    float contour = 0.64
+        + 0.13 * cos(3.0 * a + p)
+        + 0.09 * sin(5.0 * a - p * 1.4)
+        + 0.07 * cos(6.0 * a + p * 0.7)
+        + 0.04 * sin(8.0 * a + p * 2.1);
+    return r - contour;
+}
+
+/// Crisp 6-sided ice hexagon for distant micro-flakes.
+static inline float sdHexCrystal(float2 uv, float radius) {
+    float2 p = abs(uv);
+    return max(p.x * 0.866025 + p.y * 0.5, p.y) - radius;
 }
 
 static inline float computeReadingFocusFade(
@@ -248,11 +314,12 @@ kernel void updateWeather(
     p.velocity.x = mix(p.velocity.x, targetVx, relax);
     p.velocity.y = mix(p.velocity.y, targetVy, relax);
 
-    // Cursor interaction
+    // Cursor interaction along continuous segment [prevMousePosition, mousePosition]
     if (u.cursorEnabled > 0.5 && u.cursorRadius > 1.0) {
-        float2 toP = p.position - u.mousePosition;
+        float2 closest = closestPointOnSegment(p.position, u.prevMousePosition, u.mousePosition);
+        float2 toP = p.position - closest;
         float distSq = dot(toP, toP);
-        float radius = (mode == MODE_RAIN || mode == MODE_STORM) ? u.cursorRadius * 0.82 : u.cursorRadius;
+        float radius = (mode == MODE_RAIN || mode == MODE_STORM) ? u.cursorRadius * 0.82 : u.cursorRadius * 1.15;
         float radiusSq = radius * radius;
 
         if (distSq < radiusSq && distSq > 0.0001) {
@@ -260,7 +327,7 @@ kernel void updateWeather(
             float influence = 1.0 - (dist / radius);
             float falloff = influence * influence;
             float2 dir = toP / dist;
-            float depthScale = mix(0.55, 1.25, p.depth);
+            float depthScale = mix(0.60, 1.30, p.depth);
 
             if (mode == MODE_RAIN || mode == MODE_STORM) {
                 if (toP.y < radius * 0.35) {
@@ -275,11 +342,11 @@ kernel void updateWeather(
             } else if (mode == MODE_FIREFLIES) {
                 float2 tangent = float2(-dir.y, dir.x);
                 p.velocity += (tangent * 165.0 * falloff + dir * 82.0 * falloff) * s * dt;
-                p.velocity += u.mouseVelocity * (0.20 * falloff);
+                p.velocity += u.mouseVelocity * (0.22 * falloff);
             } else {
-                p.velocity += dir * (740.0 * falloff * depthScale * s) * dt;
-                p.velocity += u.mouseVelocity * (0.44 * falloff * depthScale);
-                p.rotation += length(u.mouseVelocity) * 0.0014 * falloff * dt;
+                p.velocity += dir * (1150.0 * falloff * depthScale * s) * dt;
+                p.velocity += u.mouseVelocity * (0.68 * falloff * depthScale);
+                p.rotation += length(u.mouseVelocity) * 0.0022 * falloff * dt;
             }
         }
     }
@@ -399,23 +466,33 @@ kernel void smoothAccumulation(
             : ((u.accumulationEnabled > 0.5 && mode != MODE_FIREFLIES) ? 0.012 : 1.8);
         val *= exp(-decayRate * dt);
 
-        // Enhanced cursor brush: responsive carving + slight directional snow push along bottom drift
-        if (u.cursorEnabled > 0.5 && u.mousePosition.y > u.viewportSize.y - 135.0 * s) {
+        // Instant continuous-segment cursor snow carving along bottom drift!
+        // Uses [prevMousePosition, mousePosition] so even a fast swipe cuts a clean trench in 1 pass.
+        if (u.cursorEnabled > 0.5) {
+            float maxDriftPx = (mode == MODE_SNOW || mode == MODE_BLIZZARD) ? 54.0 * s : 24.0 * s;
             float binX = (float(id) + 0.5) / float(u.heightmapBins) * u.viewportSize.x;
-            float dx = abs(binX - u.mousePosition.x);
-            float brushRadius = u.cursorRadius * 0.85;
-            if (dx < brushRadius) {
-                float brush = 1.0 - (dx / brushRadius);
-                float scoop = brush * brush;
-                float speedBoost = 1.2 + min(length(u.mouseVelocity) / (240.0 * s), 5.5);
-                float removed = min(val, scoop * 3.4 * speedBoost * dt);
-                val = max(0.0, val - removed);
+            float surfaceY = u.viewportSize.y - max(val * maxDriftPx, 10.0 * s);
+            float2 binPoint = float2(binX, surfaceY);
+            float2 closest = closestPointOnSegment(binPoint, u.prevMousePosition, u.mousePosition);
 
-                // Push a small displaced berm slightly ahead of horizontal mouse motion
-                if (removed > 0.002 && abs(u.mouseVelocity.x) > 80.0 * s) {
+            float brushRadius = u.cursorRadius * 0.75;
+            float segDist = length(binPoint - closest);
+            bool inBottomZone = min(u.mousePosition.y, u.prevMousePosition.y) > u.viewportSize.y - 160.0 * s
+                || max(u.mousePosition.y, u.prevMousePosition.y) > u.viewportSize.y - 160.0 * s;
+
+            if (inBottomZone && segDist < brushRadius) {
+                float brush = 1.0 - (segDist / brushRadius);
+                float moveSpeed = length(u.mousePosition - u.prevMousePosition) / max(dt, 0.001);
+                float activeSwipe = clamp(moveSpeed / (90.0 * s), 0.35, 2.5);
+                // Direct per-pass carving: 1 clean swipe visibly clears the snowdrift down to 0
+                float carveAmount = min(val, brush * (0.42 + 0.48 * clamp(activeSwipe, 0.0, 1.5)));
+                val = max(0.0, val - carveAmount);
+
+                // Push a tactile displaced snow ridge slightly ahead of horizontal swipe
+                if (carveAmount > 0.015 && abs(u.mouseVelocity.x) > 120.0 * s) {
                     int pushDir = (u.mouseVelocity.x > 0.0) ? 1 : -1;
-                    int pushBin = clamp(int(id) + pushDir * 3, 0, int(u.heightmapBins) - 1);
-                    atomic_fetch_add_explicit(&bottomHeightmap[pushBin], uint(removed * 0.22 * FIXED_SCALE), memory_order_relaxed);
+                    int pushBin = clamp(int(id) + pushDir * 4, 0, int(u.heightmapBins) - 1);
+                    atomic_fetch_add_explicit(&bottomHeightmap[pushBin], uint(carveAmount * 0.16 * FIXED_SCALE), memory_order_relaxed);
                 }
             }
         }
@@ -434,7 +511,9 @@ kernel void smoothAccumulation(
 
         val = clamp(val, 0.0, 1.0);
         atomic_store_explicit(&bottomHeightmap[id], uint(val * FIXED_SCALE), memory_order_relaxed);
-        smoothedBottom[id] = mix(smoothedBottom[id], val, clamp(14.0 * dt, 0.0, 1.0));
+        // Fast visual response when carving down, smooth build-up when snow accumulates
+        float followRate = (val < smoothedBottom[id]) ? 32.0 : 12.0;
+        smoothedBottom[id] = mix(smoothedBottom[id], val, clamp(followRate * dt, 0.0, 1.0));
     }
 
     if (id < u.obstacleCount) {
@@ -446,21 +525,29 @@ kernel void smoothAccumulation(
             : ((u.accumulationEnabled > 0.5 && mode != MODE_FIREFLIES) ? 0.016 : 2.0);
         cap *= exp(-decayRate * dt);
 
-        if (u.cursorEnabled > 0.5) {
+        if (u.cursorEnabled > 0.5 && cap > 0.005) {
             float4 b = obstacles[id].bounds;
-            float2 capCenter = float2(b.x + b.z * 0.5, b.y);
-            float dx = max(abs(u.mousePosition.x - capCenter.x) - b.z * 0.5, 0.0);
-            float dy = abs(u.mousePosition.y - b.y);
+            float2 midPt = closestPointOnSegment(float2(b.x + b.z * 0.5, b.y), u.prevMousePosition, u.mousePosition);
+            float dx = max(abs(midPt.x - (b.x + b.z * 0.5)) - b.z * 0.5, 0.0);
+            float dy = abs(midPt.y - b.y);
             float dist = sqrt(dx * dx + dy * dy);
-            if (dist < u.cursorRadius * 0.58) {
-                float speedBoost = 1.4 + min(length(u.mouseVelocity) / (220.0 * s), 6.0);
-                cap = max(0.0, cap - 3.6 * speedBoost * dt);
+            float hitRadius = u.cursorRadius * 0.62;
+            if (dist < hitRadius) {
+                float brush = 1.0 - (dist / hitRadius);
+                float moveSpeed = length(u.mousePosition - u.prevMousePosition) / max(dt, 0.001);
+                if (moveSpeed > 35.0 * s) {
+                    // Instant crisp sweep across a window/folder cap!
+                    cap = max(0.0, cap - brush * 0.72);
+                } else {
+                    cap = max(0.0, cap - brush * 2.2 * dt);
+                }
             }
         }
 
         cap = clamp(cap, 0.0, 1.0);
         atomic_store_explicit(&obstacleCaps[id], uint(cap * FIXED_SCALE), memory_order_relaxed);
-        smoothedCaps[id] = mix(smoothedCaps[id], cap, clamp(12.0 * dt, 0.0, 1.0));
+        float capFollow = (cap < smoothedCaps[id]) ? 30.0 : 10.0;
+        smoothedCaps[id] = mix(smoothedCaps[id], cap, clamp(capFollow * dt, 0.0, 1.0));
     }
 }
 
@@ -597,11 +684,11 @@ vertex ParticleVertexOut particleVertex(
     } else if (mode == MODE_BLIZZARD) {
         // Energy-conserving velocity stretch eliminates temporal strobing at high blizzard speeds
         float speed = length(p.velocity);
-        float baseR = max(pxSize * 0.92, 1.25);
+        float baseR = max(pxSize * 1.15, 1.5);
         float frameStep = speed * clamp(u.deltaTime, 1.0 / 120.0, 1.0 / 30.0);
-        float stretchAdd = min(frameStep * 0.42, baseR * 2.1);
+        float stretchAdd = min(frameStep * 0.36, baseR * 1.75);
         float stretchedHalfY = baseR + stretchAdd;
-        widthCoverage = clamp(baseR / stretchedHalfY, 0.48, 1.0);
+        widthCoverage = clamp(baseR / stretchedHalfY, 0.52, 1.0);
         halfExtent = float2(baseR, stretchedHalfY);
         angle = atan2(p.velocity.x, -p.velocity.y);
     } else if (mode == MODE_SAKURA) {
@@ -615,8 +702,9 @@ vertex ParticleVertexOut particleVertex(
         halfExtent = float2(max(pxSize * 2.1 * pulse, 2.5));
         angle = 0.0;
     } else {
-        // Snow
-        halfExtent = float2(max(pxSize * 1.05, 1.35));
+        // Snow: slightly larger bounding quad so 6-branch dendritic crystals & organic fluff read crisply
+        float crystalScale = (p.colorVariant < 0.58 && p.depth > 0.36) ? 1.75 : 1.30;
+        halfExtent = float2(max(pxSize * crystalScale, 1.6));
         angle = p.rotation;
     }
 
@@ -665,17 +753,34 @@ fragment float4 particleFragment(
         return linearPremul(col, a);
     }
 
-    // 1. Snow & Blizzard — crisp 1px edge disc with subtle foreground crystal facet (no muddy halo)
+    // 1. Snow & Blizzard — authentic multi-variety snowflake structure (6-branch crystals, irregular fluff & hex ice prisms)
     if (in.mode == MODE_SNOW || in.mode == MODE_BLIZZARD) {
-        float disc = crispStep(0.84, r);
-        if (disc < 0.005) discard_fragment();
-        float theta = atan2(uv.y, uv.x);
-        float starMask = pow(abs(cos(theta * 3.0)), 8.0) * smoothstep(0.58, 1.0, in.depth);
-        float3 baseCol = mix(float3(0.84, 0.92, 0.99), float3(0.98, 0.99, 1.0), in.depth);
-        float3 col = mix(baseCol, float3(1.0), starMask * 0.18);
+        float sdf;
+        float crystalSparkle = 0.0;
+        if (in.mode == MODE_SNOW && in.colorVariant < 0.58 && in.depth > 0.36) {
+            // Detailed 6-arm dendritic snowflake crystal!
+            sdf = sdSnowflakeCrystal(uv, in.colorVariant / 0.58);
+            crystalSparkle = 0.16 * (0.5 + 0.5 * sin(in.flutterPhase * 1.4));
+        } else if (in.depth > 0.30) {
+            // Irregular organic cottony snow fluff (never a round dot!)
+            sdf = sdSnowFluff(uv, in.colorVariant);
+        } else {
+            // Distant delicate 6-sided ice crystal prism
+            sdf = sdHexCrystal(uv, 0.72);
+        }
+
+        float shape = crispStep(0.0, sdf);
+        if (shape < 0.005) discard_fragment();
+
+        // Subtle internal crystalline depth shading (brighter center & arm ridges, cool ice edges)
+        float innerLift = clamp(-sdf * 3.2, 0.0, 1.0);
+        float3 iceBlue = float3(0.82, 0.91, 1.0);
+        float3 pureSnow = float3(0.99, 0.995, 1.0);
+        float3 col = mix(iceBlue, pureSnow, clamp(in.depth * 0.55 + innerLift * 0.45 + crystalSparkle, 0.0, 1.0));
         col = applyComfortColor(col, u.eyeComfort, u.contrastSoftness);
+
         float blizzardSoft = (in.mode == MODE_BLIZZARD) ? (0.86 * in.widthCoverage) : 1.0;
-        float a = disc * in.alpha * blizzardSoft * combinedFade;
+        float a = shape * in.alpha * blizzardSoft * combinedFade;
         return linearPremul(col, a);
     }
 
@@ -800,19 +905,22 @@ fragment float4 bottomDriftFragment(
     float comfortAlpha = 1.0 - clamp(u.eyeComfort * 0.35 + u.contrastSoftness * 0.18, 0.0, 0.52);
 
     if (mode == MODE_SNOW || mode == MODE_BLIZZARD) {
-        float wave = 0.028 * sin(in.uv.x * 28.0) + 0.014 * cos(in.uv.x * 61.0);
+        float wave = 0.032 * sin(in.uv.x * 26.0) + 0.016 * cos(in.uv.x * 63.0) + 0.006 * sin(in.uv.x * 165.0);
         float surface = clamp(h * 0.72 + wave * h, 0.0, 0.92);
         float signedDist = in.uv.y - surface;
         float mask = crispStep(0.0, signedDist);
         if (mask < 0.005) discard_fragment();
 
         float depthBelowTop = max(surface - in.uv.y, 0.0);
-        float topRim = 1.0 - smoothstep(0.0, 0.10, depthBelowTop);
-        float3 shadowSnow = float3(0.80, 0.89, 0.97);
+        float topRim = 1.0 - smoothstep(0.0, 0.11, depthBelowTop);
+        // Subtle crisp crystalline snow-powder grain + occasional tiny ice glint
+        float grain = hash11(floor(in.uv.x * 620.0) * 17.3 + floor(in.uv.y * 52.0) * 31.7);
+        float sparkle = smoothstep(0.965, 1.0, grain) * (0.4 + 0.6 * sin(u.time * 3.0 + grain * 50.0));
+        float3 shadowSnow = float3(0.77, 0.87, 0.97);
         float3 brightSnow = float3(0.98, 0.99, 1.0);
-        float3 col = mix(shadowSnow, brightSnow, clamp(topRim * 0.7 + 0.3, 0.0, 1.0));
+        float3 col = mix(shadowSnow, brightSnow, clamp(topRim * 0.68 + 0.24 + (grain - 0.5) * 0.07 + sparkle * 0.35, 0.0, 1.0));
         col = applyComfortColor(col, u.eyeComfort, u.contrastSoftness);
-        float a = mask * 0.86 * smoothstep(0.0, 0.08, h) * comfortAlpha;
+        float a = mask * 0.88 * smoothstep(0.0, 0.08, h) * comfortAlpha;
         return linearPremul(col, a);
     }
 
@@ -1014,11 +1122,16 @@ fragment float4 debrisFragment(
 ) {
     if (in.lifeFrac <= 0.005) discard_fragment();
 
-    // Slightly bumpy organic clump contour with crisp 1px edge
-    float angle = atan2(in.uv.y, in.uv.x);
-    float bump = 0.09 * sin(angle * 3.0 + in.colorVariant * 6.28318);
-    float r = length(in.uv) + bump;
-    float mask = crispStep(0.82, r);
+    // Irregular faceted snow clump / flake silhouette (never a uniform round dot)
+    float sdf;
+    if (in.mode == MODE_SNOW || in.mode == MODE_BLIZZARD) {
+        sdf = (in.colorVariant < 0.30)
+            ? sdSnowflakeCrystal(in.uv, in.colorVariant / 0.30)
+            : sdSnowFluff(in.uv, in.colorVariant);
+    } else {
+        sdf = sdSnowFluff(in.uv, in.colorVariant);
+    }
+    float mask = crispStep(0.0, sdf);
     if (mask < 0.005) discard_fragment();
 
     float fade = smoothstep(0.0, 0.22, in.lifeFrac);
@@ -1032,9 +1145,8 @@ fragment float4 debrisFragment(
     } else if (in.mode == MODE_RAIN || in.mode == MODE_STORM) {
         col = mix(float3(0.70, 0.86, 1.0), float3(0.92, 0.97, 1.0), in.colorVariant);
     } else {
-        // Snow clump with subtle cool-ice underside shading
-        float shade = clamp(0.65 - in.uv.y * 0.35, 0.0, 1.0);
-        col = mix(float3(0.80, 0.89, 0.98), float3(1.0, 1.0, 1.0), shade);
+        float shade = clamp(0.65 - in.uv.y * 0.35 + (-sdf) * 0.6, 0.0, 1.0);
+        col = mix(float3(0.79, 0.89, 0.98), float3(1.0, 1.0, 1.0), shade);
     }
 
     col = applyComfortColor(col, u.eyeComfort, u.contrastSoftness);
