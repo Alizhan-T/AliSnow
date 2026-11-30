@@ -61,9 +61,11 @@ for arch in arm64 x86_64; do
   fi
 done
 
-echo "==> Ad-hoc signing (no Apple Developer ID, not notarized)..."
-xattr -cr "$APP_PATH"
-codesign --force --deep --sign - "$APP_PATH"
+if [[ -n "${DEVELOPER_ID_APPLICATION:-}" ]]; then
+  codesign --force --options runtime --timestamp --entitlements "$ROOT_DIR/AliSnow/AliSnow.entitlements" --sign "$DEVELOPER_ID_APPLICATION" "$APP_PATH"
+else
+  codesign --force --options runtime --entitlements "$ROOT_DIR/AliSnow/AliSnow.entitlements" --sign - "$APP_PATH"
+fi
 codesign --verify --deep --strict --verbose=2 "$APP_PATH"
 
 echo "==> Packaging DMG at $DMG_PATH..."
@@ -81,6 +83,9 @@ hdiutil create \
   "$DMG_PATH"
 
 rm -rf "$STAGING_DIR"
+if [[ -n "${NOTARY_PROFILE:-}" ]]; then
+  bash "$ROOT_DIR/scripts/notarize-dmg.sh" "$DMG_PATH"
+fi
 
 echo "==> Done!"
 echo "    Version: ${VERSION} (build ${BUILD_NUMBER})"

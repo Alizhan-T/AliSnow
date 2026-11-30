@@ -35,6 +35,20 @@
                ReferencedContainer = "container:AliSnow.xcodeproj">
             </BuildableReference>
          </BuildActionEntry>
+         <BuildActionEntry
+            buildForTesting = "YES"
+            buildForRunning = "NO"
+            buildForProfiling = "NO"
+            buildForArchiving = "NO"
+            buildForAnalyzing = "NO">
+            <BuildableReference
+               BuildableIdentifier = "primary"
+               BlueprintIdentifier = "A11500000000000000000009"
+               BuildableName = "AliSnowUITests.xctest"
+               BlueprintName = "AliSnowUITests"
+               ReferencedContainer = "container:AliSnow.xcodeproj">
+            </BuildableReference>
+         </BuildActionEntry>
       </BuildActionEntries>
    </BuildAction>
    <TestAction
@@ -61,6 +75,17 @@
                BlueprintIdentifier = "6979A3E4B86EB2A77FFBEC78"
                BuildableName = "AliSnowTests.xctest"
                BlueprintName = "AliSnowTests"
+               ReferencedContainer = "container:AliSnow.xcodeproj">
+            </BuildableReference>
+         </TestableReference>
+         <TestableReference
+            skipped = "NO"
+            parallelizable = "NO">
+            <BuildableReference
+               BuildableIdentifier = "primary"
+               BlueprintIdentifier = "A11500000000000000000009"
+               BuildableName = "AliSnowUITests.xctest"
+               BlueprintName = "AliSnowUITests"
                ReferencedContainer = "container:AliSnow.xcodeproj">
             </BuildableReference>
          </TestableReference>

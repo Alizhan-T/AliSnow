@@ -19,6 +19,9 @@ struct SettingsView: View {
 
     @ObservedObject var settings: AppSettings
     @ObservedObject var overlayManager: SnowOverlayManager
+    @State private var updateStatus = ""
+    @State private var checkingForUpdates = false
+    @State private var availableVersion: String?
     @State private var selectedTab: Tab = .general
     @State private var accessibilityGranted: Bool = DesktopObstacleScanner.isAccessibilityTrusted
 
@@ -35,7 +38,7 @@ struct SettingsView: View {
                         HStack(spacing: 6) {
                             Image(systemName: tab.icon)
                                 .font(.system(size: 12, weight: .semibold))
-                            Text(tab.rawValue)
+                            Text(LocalizedStringKey(tab.rawValue))
                                 .font(.system(size: 12, weight: .semibold, design: .rounded))
                         }
                         .foregroundStyle(selectedTab == tab ? .white : .secondary)
@@ -54,6 +57,7 @@ struct SettingsView: View {
                         )
                     }
                     .buttonStyle(.plain)
+                    .accessibilityIdentifier("settings.\(tab.rawValue.lowercased())")
                 }
             }
             .padding(.horizontal, 16)
@@ -87,13 +91,35 @@ struct SettingsView: View {
     private var generalSection: some View {
         VStack(spacing: 12) {
             settingsCard(title: "Startup & Display") {
+                HStack {
+                    Button("Check for Updates") {
+                        checkingForUpdates = true
+                        availableVersion = nil
+                        updateStatus = String(localized: "Checking…")
+                        Task {
+                            defer { checkingForUpdates = false }
+                            do {
+                                availableVersion = try await ReleaseChecker.check()
+                                updateStatus = availableVersion == nil ? String(localized: "You’re up to date.") : ""
+                            } catch {
+                                updateStatus = String(localized: "Couldn’t check for updates. Try again.")
+                            }
+                        }
+                    }
+                    .disabled(checkingForUpdates)
+                    if let availableVersion {
+                        Link("Download \(availableVersion)", destination: ReleaseChecker.releasesPage)
+                    } else {
+                        Text(updateStatus).font(.caption)
+                    }
+                }
                 Toggle("Launch AliSnow at Login", isOn: $settings.launchAtLogin)
                 Divider().opacity(0.25)
                 Toggle("Render Above All Windows", isOn: $settings.overlayAboveWindows)
                 Text(
                     settings.overlayAboveWindows
-                        ? "Weather falls across your entire screen over open apps."
-                        : "Weather stays right above your desktop wallpaper & icons, behind open windows."
+                        ? String(localized: "Weather falls across your entire screen over open apps.")
+                        : String(localized: "Weather stays right above your desktop wallpaper & icons, behind open windows.")
                 )
                 .font(.caption)
                 .foregroundStyle(.secondary)
@@ -104,7 +130,7 @@ struct SettingsView: View {
                 Toggle("Eye Comfort Mode", isOn: $settings.comfortModeEnabled)
                 Toggle("Auto-Comfort (Night, Low Brightness, Reduce Motion, Low Power)", isOn: $settings.autoComfortEnabled)
                 if !overlayManager.activeComfortReasons.isEmpty {
-                    Text("Auto-Comfort active: \(overlayManager.activeComfortReasons.joined(separator: ", "))")
+                    Text("Auto-Comfort active: \(overlayManager.activeComfortReasons.map { NSLocalizedString($0, comment: "") }.joined(separator: ", "))")
                         .font(.caption)
                         .foregroundStyle(settings.weatherMode.accentColor)
                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -144,6 +170,7 @@ struct SettingsView: View {
 
             HStack {
                 Spacer()
+                Button("Reset This Weather Preset") { settings.resetCurrentPreset() }
                 Button("Reset to Defaults") {
                     settings.resetDefaults()
                 }
@@ -159,6 +186,7 @@ struct SettingsView: View {
                 Toggle("Enable Drifts, Petals & Splashes", isOn: $settings.accumulationEnabled)
                 Divider().opacity(0.25)
                 Toggle("Land on Open Window Tops", isOn: $settings.windowTopsEnabled)
+                    .accessibilityIdentifier("landOnWindowTops")
                     .disabled(!settings.accumulationEnabled)
                 Toggle("Land on Finder Desktop Folders", isOn: $settings.desktopFoldersEnabled)
                     .disabled(!settings.accumulationEnabled)
@@ -178,12 +206,12 @@ struct SettingsView: View {
                         .foregroundStyle(accessibilityGranted ? .green : .orange)
 
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(accessibilityGranted ? "Accessibility Permission Granted" : "Accessibility Needed for Desktop Icons")
+                        Text(accessibilityGranted ? String(localized: "Accessibility Permission Granted") : String(localized: "Accessibility Needed for Desktop Icons"))
                             .font(.system(size: 12.5, weight: .semibold))
                         Text(
                             accessibilityGranted
-                                ? "AliSnow can read Finder icon positions and rest snow caps on your folders."
-                                : "Window tops & bottom drifts already work with zero permissions. Grant Accessibility to also detect Finder desktop folders."
+                                ? String(localized: "AliSnow can read Finder icon positions and rest snow caps on your folders.")
+                                : String(localized: "Window tops & bottom drifts already work with zero permissions. Grant Accessibility to also detect Finder desktop folders.")
                         )
                         .font(.caption)
                         .foregroundStyle(.secondary)
@@ -290,7 +318,7 @@ struct SettingsView: View {
                     )
                     telemetryTile(
                         label: "State",
-                        value: settings.isActive ? "Metal GPU" : "Paused 0%",
+                        value: settings.isActive ? "Metal GPU" : String(localized: "Paused"),
                         icon: "cpu"
                     )
                 }
@@ -304,7 +332,7 @@ struct SettingsView: View {
 
     private func telemetryTile(label: String, value: String, icon: String) -> some View {
         VStack(alignment: .leading, spacing: 4) {
-            Label(label, systemImage: icon)
+            Label(LocalizedStringKey(label), systemImage: icon)
                 .font(.system(size: 10, weight: .medium))
                 .foregroundStyle(.secondary)
             Text(value)
@@ -321,7 +349,8 @@ struct SettingsView: View {
 
     private func settingsCard<Content: View>(title: String, @ViewBuilder content: () -> Content) -> some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text(title.uppercased())
+            Text(LocalizedStringKey(title))
+                .textCase(.uppercase)
                 .font(.system(size: 10, weight: .semibold, design: .rounded))
                 .tracking(0.7)
                 .foregroundStyle(.secondary)

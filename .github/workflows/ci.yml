@@ -1,0 +1,35 @@
+name: macOS CI
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  build-and-test:
+    runs-on: macos-15
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install SwiftLint
+        run: command -v swiftlint >/dev/null || brew install swiftlint
+      - run: swiftlint lint --strict
+      - name: Install the Metal compiler when needed
+        run: xcrun metal --version || xcodebuild -downloadComponent MetalToolchain
+      - name: Build and check bundled shaders
+        run: |
+          xcodebuild -project AliSnow.xcodeproj -scheme AliSnow -destination 'platform=macOS' -derivedDataPath build/CI build
+          test -s build/CI/Build/Products/Debug/AliSnow.app/Contents/Resources/default.metallib
+      - name: Unit, UI and performance tests
+        run: |
+          xcodebuild -project AliSnow.xcodeproj -scheme AliSnow -destination 'platform=macOS' -derivedDataPath build/CI -parallel-testing-enabled NO -enableCodeCoverage YES -resultBundlePath build/Tests.xcresult test
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: macOS-test-results
+          path: build/Tests.xcresult
+          if-no-files-found: ignore

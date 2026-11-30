@@ -22,6 +22,9 @@ targets:
       - path: AliSnow
         excludes:
           - SnowShaders.metal
+          - AliSnow.entitlements
+      - path: AliSnow/SnowShaders.metal
+        buildPhase: sources
       - path: AliSnow/SnowShaders.metal
         buildPhase:
           copyFiles:
@@ -42,7 +45,7 @@ targets:
         ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
         COMBINE_HIDPI_IMAGES: YES
         ENABLE_APP_SANDBOX: NO
-        CODE_SIGN_ENTITLEMENTS: ""
+        CODE_SIGN_ENTITLEMENTS: AliSnow/AliSnow.entitlements
   AliSnowTests:
     type: bundle.unit-test
     platform: macOS
@@ -58,15 +61,28 @@ targets:
         GENERATE_INFOPLIST_FILE: YES
         ENABLE_APP_SANDBOX: NO
         CODE_SIGN_ENTITLEMENTS: ""
+  AliSnowUITests:
+    type: bundle.ui-testing
+    platform: macOS
+    sources: [AliSnowUITests]
+    dependencies:
+      - target: AliSnow
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.alisnow.AliSnowUITests
+        GENERATE_INFOPLIST_FILE: YES
+        TEST_TARGET_NAME: AliSnow
 schemes:
   AliSnow:
     build:
       targets:
         AliSnow: all
         AliSnowTests: [test]
+        AliSnowUITests: [test]
     run:
       config: Debug
     test:
       config: Debug
       targets:
         - AliSnowTests
+        - AliSnowUITests

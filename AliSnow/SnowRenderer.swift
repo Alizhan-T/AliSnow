@@ -49,6 +49,7 @@ struct WeatherUniforms {
     var santaActive: Float
     var santaCenterX: Float
     var santaDirection: Float
+    var windowTopsEnabled: UInt32
     var debrisCount: UInt32
     var particleCount: UInt32
     var weatherMode: UInt32
@@ -143,6 +144,9 @@ final class SnowRenderer: NSObject, MTKViewDelegate {
     private var santaState = SantaPlowState()
     private var lightningFlash: Float = 0
     private var nextLightningTime: Float = 5.0
+    // Simulation buffers are shared and persist between frames. The CPU may touch them
+    // only once the last GPU submission has finished using them.
+    private var lastSubmission: MTLCommandBuffer?
     private var needsClearFrameBeforePause = false
 
     var weatherMode: WeatherMode = .snow {
@@ -156,6 +160,9 @@ final class SnowRenderer: NSObject, MTKViewDelegate {
 
     var isSnowing: Bool = true {
         didSet {
+            guard isSnowing != oldValue else { return }
+            lastMousePosition = nil
+            smoothedMouseVelocity = .zero
             if isSnowing {
                 lastFrameTime = CACurrentMediaTime()
                 needsClearFrameBeforePause = false
@@ -170,6 +177,7 @@ final class SnowRenderer: NSObject, MTKViewDelegate {
 
     var cursorInteractionEnabled: Bool = true
     var accumulationEnabled: Bool = true
+    var windowTopsEnabled = true
     var windStrength: Float = 0.25
     var cursorRadiusPoints: Float = 135.0
     var eyeComfort: Float = 0.35
@@ -444,6 +452,7 @@ final class SnowRenderer: NSObject, MTKViewDelegate {
             return
         }
 
+        finishSharedBufferWork()
         let rawCaps = obstacleCapsBuffer.contents().bindMemory(to: UInt32.self, capacity: Self.maxObstacles)
         let smoothCaps = smoothedCapsBuffer.contents().bindMemory(to: Float.self, capacity: Self.maxObstacles)
 
@@ -451,6 +460,7 @@ final class SnowRenderer: NSObject, MTKViewDelegate {
             switch event {
             case .disappeared(let id, let bounds):
                 guard let slotIdx = activeSlotIDs.firstIndex(of: id), slotIdx < obstacleCount else { continue }
+                if !windowTopsEnabled && obstacleBuffer.contents().assumingMemoryBound(to: ObstacleRect.self)[slotIdx].kind < 0.5 { continue }
                 let cap = max(smoothCaps[slotIdx], Float(rawCaps[slotIdx]) / 100_000.0)
                 if cap > 0.035 {
                     spawnWindowAvalanche(
@@ -465,6 +475,7 @@ final class SnowRenderer: NSObject, MTKViewDelegate {
                 }
             case .movedRapidly(let id, let bounds, let velocityHint):
                 guard let slotIdx = activeSlotIDs.firstIndex(of: id), slotIdx < obstacleCount else { continue }
+                if !windowTopsEnabled && obstacleBuffer.contents().assumingMemoryBound(to: ObstacleRect.self)[slotIdx].kind < 0.5 { continue }
                 let cap = max(smoothCaps[slotIdx], Float(rawCaps[slotIdx]) / 100_000.0)
                 if cap > 0.08 {
                     let shakeRatio: Float = 0.40
@@ -594,6 +605,7 @@ final class SnowRenderer: NSObject, MTKViewDelegate {
             let smoothCaps = smoothedCapsBuffer.contents().bindMemory(to: Float.self, capacity: Self.maxObstacles)
             let hitRadius = cursorRadiusPoints * 0.62 * scale
             for i in 0..<obstacleCount {
+                if !windowTopsEnabled && obsPtr[i].kind < 0.5 { continue }
                 let cap = smoothCaps[i]
                 guard cap > 0.03 else { continue }
                 let b = obsPtr[i].bounds
@@ -684,7 +696,7 @@ final class SnowRenderer: NSObject, MTKViewDelegate {
         let smoothCaps = smoothedCapsBuffer.contents().bindMemory(to: Float.self, capacity: Self.maxObstacles)
 
         // Preserve existing snow cap height matched cleanly by stable obstacle ID first, then proximity fallback
-        var previousIDs: [UInt64] = activeSlotIDs
+        let previousIDs: [UInt64] = activeSlotIDs
         var previousRects: [ObstacleRect] = []
         var previousRawCaps: [UInt32] = []
         var previousSmoothCaps: [Float] = []
@@ -732,6 +744,7 @@ final class SnowRenderer: NSObject, MTKViewDelegate {
     }
 
     func clearAccumulation(animated: Bool = false) {
+        finishSharedBufferWork()
         if animated && isSnowing && viewportSize.x > 1 && weatherMode.supportsAccumulation {
             let scale = Float(mtkView?.window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2.0)
             let smoothBottom = smoothedBottomBuffer.contents().bindMemory(to: Float.self, capacity: Self.heightmapBinCount)
@@ -753,6 +766,7 @@ final class SnowRenderer: NSObject, MTKViewDelegate {
             let obsPtr = obstacleBuffer.contents().bindMemory(to: ObstacleRect.self, capacity: Self.maxObstacles)
             let smoothCaps = smoothedCapsBuffer.contents().bindMemory(to: Float.self, capacity: Self.maxObstacles)
             for i in 0..<obstacleCount where smoothCaps[i] > 0.04 {
+                if !windowTopsEnabled && obsPtr[i].kind < 0.5 { continue }
                 spawnWindowAvalanche(
                     bounds: obsPtr[i].bounds,
                     fullness: smoothCaps[i],
@@ -775,6 +789,7 @@ final class SnowRenderer: NSObject, MTKViewDelegate {
     }
 
     private func resetSplashTimers() {
+        finishSharedBufferWork()
         let ptr = particleBuffer.contents().bindMemory(to: WeatherParticle.self, capacity: maxParticleCount)
         for i in 0..<maxParticleCount {
             ptr[i].splashTimer = 0
@@ -793,6 +808,7 @@ final class SnowRenderer: NSObject, MTKViewDelegate {
         if oldSize.x > 1 && oldSize.y > 1 {
             let scaleX = newSize.x / oldSize.x
             let scaleY = newSize.y / oldSize.y
+            finishSharedBufferWork()
             let ptr = particleBuffer.contents().bindMemory(to: WeatherParticle.self, capacity: maxParticleCount)
             for i in 0..<maxParticleCount {
                 ptr[i].position.x *= scaleX
@@ -828,7 +844,17 @@ final class SnowRenderer: NSObject, MTKViewDelegate {
         }
     }
 
+    private func finishSharedBufferWork() {
+        lastSubmission?.waitUntilCompleted()
+        lastSubmission = nil
+    }
+
     func draw(in view: MTKView) {
+        // Skip a busy display tick instead of blocking the UI thread on every frame.
+        if let lastSubmission, lastSubmission.status != .completed && lastSubmission.status != .error {
+            return
+        }
+        lastSubmission = nil
         let now = CACurrentMediaTime()
         let dt = Float(min(max(now - lastFrameTime, 1.0 / 240.0), 1.0 / 20.0))
         lastFrameTime = now
@@ -845,6 +871,7 @@ final class SnowRenderer: NSObject, MTKViewDelegate {
             if let renderEncoder = commandBuffer.makeRenderCommandEncoder(descriptor: renderPassDescriptor) {
                 renderEncoder.endEncoding()
             }
+            lastSubmission = commandBuffer
             commandBuffer.present(drawable)
             commandBuffer.commit()
             if needsClearFrameBeforePause {
@@ -948,6 +975,7 @@ final class SnowRenderer: NSObject, MTKViewDelegate {
             santaActive: santaStep.isActive ? 1.0 : 0.0,
             santaCenterX: santaState.centerX,
             santaDirection: santaStep.direction,
+            windowTopsEnabled: windowTopsEnabled ? 1 : 0,
             debrisCount: UInt32(Self.maxDebrisCount),
             particleCount: UInt32(activeParticleCount),
             weatherMode: weatherMode.shaderIndex,
@@ -1069,6 +1097,7 @@ final class SnowRenderer: NSObject, MTKViewDelegate {
             renderEncoder.endEncoding()
         }
 
+        lastSubmission = commandBuffer
         commandBuffer.present(drawable)
         commandBuffer.commit()
     }

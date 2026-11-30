@@ -27,6 +27,7 @@ final class SnowOverlayManager: ObservableObject {
     private var dragObstacleTimer: Timer?
     private var comfortTimer: Timer?
     private var isScanInFlight = false
+    private var scanRequestedWhileBusy = false
     private var recentWindowDragUntil: Date = .distantPast
     private var lastDragDispatchTime: CFTimeInterval = 0
     private var cachedFinderIcons: [CGRect] = []
@@ -37,7 +38,6 @@ final class SnowOverlayManager: ObservableObject {
         self.settings = settings
         setupOverlays()
         bindSettingsAndSystemEvents()
-        startTimers()
     }
 
     func clearAccumulation() {
@@ -117,7 +117,7 @@ final class SnowOverlayManager: ObservableObject {
             let now = CACurrentMediaTime()
             let isMouseUp = (event.type == .leftMouseUp)
             Task { @MainActor [weak self] in
-                guard let self else { return }
+                guard let self, self.settings.isActive else { return }
                 if isMouseUp {
                     self.recentWindowDragUntil = Date().addingTimeInterval(0.35)
                     self.lastFinderScanDate = .distantPast
@@ -146,7 +146,17 @@ final class SnowOverlayManager: ObservableObject {
         }
     }
 
-    private func startTimers() {
+    private func syncTimers() {
+        guard settings.isActive else {
+            idleObstacleTimer?.invalidate()
+            idleObstacleTimer = nil
+            dragObstacleTimer?.invalidate()
+            dragObstacleTimer = nil
+            comfortTimer?.invalidate()
+            comfortTimer = nil
+            return
+        }
+        guard idleObstacleTimer == nil else { return }
         // Low-frequency idle window check (1.5s) — real-time updates happen via NSWorkspace notifications & drag timer
         idleObstacleTimer?.invalidate()
         idleObstacleTimer = Timer.scheduledTimer(withTimeInterval: 1.5, repeats: true) { [weak self] _ in
@@ -274,6 +284,7 @@ final class SnowOverlayManager: ObservableObject {
     }
 
     private func applySettings() {
+        syncTimers()
         let level = resolvedWindowLevel()
         let env = ComfortPolicy.currentEnvironment()
         let effectiveComfort = ComfortPolicy.evaluate(
@@ -295,6 +306,7 @@ final class SnowOverlayManager: ObservableObject {
             renderer.weatherMode = settings.weatherMode
             renderer.isSnowing = settings.isActive
             renderer.cursorInteractionEnabled = settings.cursorInteraction
+            renderer.windowTopsEnabled = settings.windowTopsEnabled
             renderer.accumulationEnabled = settings.accumulationEnabled
             renderer.eyeComfort = Float(effectiveComfort.eyeComfort)
             renderer.contrastSoftness = Float(effectiveComfort.contrastSoftness)
@@ -312,7 +324,10 @@ final class SnowOverlayManager: ObservableObject {
     }
 
     private func triggerObstacleScanNow() {
-        guard !isScanInFlight else { return }
+        if isScanInFlight {
+            scanRequestedWhileBusy = true
+            return
+        }
 
         let needsAccumulationScan = settings.accumulationEnabled
             && settings.weatherMode.supportsAccumulation
@@ -372,6 +387,15 @@ final class SnowOverlayManager: ObservableObject {
                     self.cachedFinderIcons = folderRects
                     self.lastFinderScanDate = Date()
                 }
+                if self.scanRequestedWhileBusy {
+                    self.scanRequestedWhileBusy = false
+                    self.triggerObstacleScanNow()
+                }
+                let canAccumulate = self.settings.accumulationEnabled && self.settings.weatherMode.supportsAccumulation
+                guard self.settings.isActive,
+                      includeFolders == (canAccumulate && self.settings.desktopFoldersEnabled),
+                      includeWindows == ((canAccumulate && self.settings.windowTopsEnabled) || self.settings.readingFocusEnabled)
+                else { return }
                 var total = 0
                 for (displayID, rects) in scanned {
                     self.overlaysByDisplay[displayID]?.renderer.updateObstacles(rects)

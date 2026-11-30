@@ -88,9 +88,10 @@ enum ComfortPolicy {
 
         var service = IOIteratorNext(iterator)
         while service != 0 {
-            defer { IOObjectRelease(service) }
+            let currentService = service
+            defer { IOObjectRelease(currentService) }
             var level: Float = 0
-            if IODisplayGetFloatParameter(service, 0, kIODisplayBrightnessKey as CFString, &level) == KERN_SUCCESS {
+            if IODisplayGetFloatParameter(currentService, 0, kIODisplayBrightnessKey as CFString, &level) == KERN_SUCCESS {
                 return Double(max(0.0, min(1.0, level)))
             }
             service = IOIteratorNext(iterator)

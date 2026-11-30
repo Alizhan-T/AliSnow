@@ -91,7 +91,7 @@ struct MenuBarHUDView: View {
                 Text("AliSnow")
                     .font(.system(size: 14, weight: .semibold, design: .rounded))
                     .foregroundStyle(.primary)
-                Text(settings.isActive ? settings.weatherMode.subtitle : "Paused · 0% GPU")
+                Text(settings.isActive ? settings.weatherMode.subtitle : String(localized: "Paused"))
                     .font(.system(size: 11, weight: .medium))
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
@@ -108,7 +108,7 @@ struct MenuBarHUDView: View {
                     Circle()
                         .fill(settings.isActive ? settings.weatherMode.accentColor : Color.white.opacity(0.35))
                         .frame(width: 6, height: 6)
-                    Text(settings.isActive ? "On" : "Off")
+                    Text(settings.isActive ? LocalizedStringKey("On") : LocalizedStringKey("Off"))
                         .font(.system(size: 11, weight: .semibold, design: .rounded))
                 }
                 .padding(.horizontal, 10)
@@ -181,7 +181,7 @@ struct MenuBarHUDView: View {
                         .font(.system(size: 12, weight: .semibold, design: .rounded))
                         .foregroundStyle(isSelected ? .white : .primary)
                         .lineLimit(1)
-                    Text(mode.supportsAccumulation ? "With drifts" : "Ambient")
+                    Text(mode.supportsAccumulation ? LocalizedStringKey("With drifts") : LocalizedStringKey("Ambient"))
                         .font(.system(size: 9.5, weight: .medium))
                         .foregroundStyle(isSelected ? Color.white.opacity(0.72) : .secondary)
                         .lineLimit(1)
@@ -256,7 +256,7 @@ struct MenuBarHUDView: View {
                         .font(.system(size: 11, weight: .medium))
                         .foregroundStyle(.secondary)
                     if !overlayManager.activeComfortReasons.isEmpty {
-                        Text(overlayManager.activeComfortReasons.joined(separator: " · "))
+                        Text(overlayManager.activeComfortReasons.map { NSLocalizedString($0, comment: "") }.joined(separator: " · "))
                             .font(.system(size: 9.5, weight: .semibold, design: .rounded))
                             .foregroundStyle(settings.weatherMode.accentColor)
                             .padding(.horizontal, 5)
@@ -291,7 +291,7 @@ struct MenuBarHUDView: View {
 
     private var windDescription: String {
         let w = settings.windStrength
-        if abs(w) < 0.08 { return "Calm" }
+        if abs(w) < 0.08 { return String(localized: "Calm") }
         let arrow = w > 0 ? "→" : "←"
         return "\(arrow) \(String(format: "%.1f", abs(w)))"
     }
@@ -379,7 +379,7 @@ struct MenuBarHUDView: View {
         }
     }
 
-    private func quickPillToggle(title: String, symbol: String, isOn: Binding<Bool>) -> some View {
+    private func quickPillToggle(title: LocalizedStringKey, symbol: String, isOn: Binding<Bool>) -> some View {
         Button {
             withAnimation(.spring(response: 0.25, dampingFraction: 0.8)) {
                 isOn.wrappedValue.toggle()
@@ -434,6 +434,7 @@ struct MenuBarHUDView: View {
                     )
             }
             .buttonStyle(.plain)
+            .accessibilityIdentifier("openSettings")
 
             Button {
                 NSApplication.shared.terminate(nil)

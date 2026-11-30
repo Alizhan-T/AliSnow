@@ -1,0 +1,7 @@
+name: Feature request
+description: Suggest a change to AliSnow.
+body:
+  - type: textarea
+    id: use-case
+    attributes: {label: "When would you use this?", description: Describe what you are trying to do and how the feature would help.}
+    validations: {required: true}

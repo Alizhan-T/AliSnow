@@ -1,0 +1,10 @@
+included:
+  - AliSnow
+  - AliSnowTests
+  - AliSnowUITests
+only_rules:
+  - duplicate_imports
+  - empty_count
+  - redundant_discardable_let
+  - unused_optional_binding
+  - weak_delegate

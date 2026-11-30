@@ -19,6 +19,11 @@
 		BE5BCF409ED282DC13B1B4B3 /* AliSnowApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2517FCCCC9DE8A79B9ED6C44 /* AliSnowApp.swift */; };
 		DDE1C39D5AC044CA129C1EFD /* SantaPlowController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1CC1F7E8AB589B203A1FD605 /* SantaPlowController.swift */; };
 		DF880CB41654E1BAA3D3562A /* SettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = D7E259F6F22ED58FF012A83B /* SettingsView.swift */; };
+		A11500000000000000000001 /* SnowShaders.metal in Sources */ = {isa = PBXBuildFile; fileRef = 567FE89DD00628A12DE85E6D; };
+		A11500000000000000000003 /* ReleaseChecker.swift in Sources */ = {isa = PBXBuildFile; fileRef = A11500000000000000000002; };
+		A11500000000000000000005 /* Localizable.xcstrings in Resources */ = {isa = PBXBuildFile; fileRef = A11500000000000000000004; };
+		A11500000000000000000008 /* RegressionTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A11500000000000000000007; };
+		A11500000000000000000010 /* MenuTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1150000000000000000000F; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -60,12 +65,19 @@
 		D9E01FDEC9AD2A6B39DF96E9 /* AliSnowTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = AliSnowTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		DF38E2D7EE3B5FB8FD4A9E84 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = Info.plist; sourceTree = "<group>"; };
 		E236D67EA6E45C04EFDE93DA /* ComfortPolicy.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ComfortPolicy.swift; sourceTree = "<group>"; };
+		A11500000000000000000002 /* ReleaseChecker.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "ReleaseChecker.swift"; sourceTree = "<group>"; };
+		A11500000000000000000004 /* Localizable.xcstrings */ = {isa = PBXFileReference; lastKnownFileType = text.json.xcstrings; path = "Localizable.xcstrings"; sourceTree = "<group>"; };
+		A11500000000000000000006 /* AliSnow.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = "AliSnow.entitlements"; sourceTree = "<group>"; };
+		A11500000000000000000007 /* RegressionTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "RegressionTests.swift"; sourceTree = "<group>"; };
+		A1150000000000000000000F /* MenuTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "MenuTests.swift"; sourceTree = "<group>"; };
+		A1150000000000000000000D /* AliSnowUITests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = AliSnowUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
 
 /* Begin PBXGroup section */
 		1F805346194632FCE4533320 /* Products */ = {
 			isa = PBXGroup;
 			children = (
+				A1150000000000000000000D,
 				3FF0A689FD577580C90075ED /* AliSnow.app */,
 				D9E01FDEC9AD2A6B39DF96E9 /* AliSnowTests.xctest */,
 			);
@@ -75,6 +87,7 @@
 		441FD4501DEC692EB9ED9318 = {
 			isa = PBXGroup;
 			children = (
+				A1150000000000000000000A,
 				F36B785AE748EB302D0C8ABB /* AliSnow */,
 				DBF274B4FF633B5AF3EAB134 /* AliSnowTests */,
 				1F805346194632FCE4533320 /* Products */,
@@ -84,6 +97,7 @@
 		DBF274B4FF633B5AF3EAB134 /* AliSnowTests */ = {
 			isa = PBXGroup;
 			children = (
+				A11500000000000000000007 /* RegressionTests.swift */,
 				416B5E44443DA8CBAFA7BB12 /* AliSnowLogicTests.swift */,
 			);
 			path = AliSnowTests;
@@ -92,6 +106,9 @@
 		F36B785AE748EB302D0C8ABB /* AliSnow */ = {
 			isa = PBXGroup;
 			children = (
+				A11500000000000000000006 /* AliSnow.entitlements */,
+				A11500000000000000000004 /* Localizable.xcstrings */,
+				A11500000000000000000002 /* ReleaseChecker.swift */,
 				2517FCCCC9DE8A79B9ED6C44 /* AliSnowApp.swift */,
 				858B1122606B56105CA0B921 /* Assets.xcassets */,
 				E236D67EA6E45C04EFDE93DA /* ComfortPolicy.swift */,
@@ -106,6 +123,13 @@
 				474CF0D2E1F83548B33A69BE /* WeatherPreset.swift */,
 			);
 			path = AliSnow;
+			sourceTree = "<group>";
+		};
+		A1150000000000000000000A /* AliSnowUITests */ = {
+			isa = PBXGroup;
+			children = (
+				A1150000000000000000000F /* MenuTests.swift */,);
+			path = AliSnowUITests;
 			sourceTree = "<group>";
 		};
 /* End PBXGroup section */
@@ -148,6 +172,17 @@
 			productReference = D9E01FDEC9AD2A6B39DF96E9 /* AliSnowTests.xctest */;
 			productType = "com.apple.product-type.bundle.unit-test";
 		};
+		A11500000000000000000009 /* AliSnowUITests */ = {
+            isa = PBXNativeTarget;
+            buildConfigurationList = A1150000000000000000000C;
+            buildPhases = (A1150000000000000000000B,);
+            buildRules = ();
+            dependencies = (A1150000000000000000000E,);
+            name = AliSnowUITests;
+            productName = AliSnowUITests;
+            productReference = A1150000000000000000000D;
+            productType = "com.apple.product-type.bundle.ui-testing";
+        };
 /* End PBXNativeTarget section */
 
 /* Begin PBXProject section */
@@ -171,6 +206,7 @@
 			knownRegions = (
 				Base,
 				en,
+				ru,
 			);
 			mainGroup = 441FD4501DEC692EB9ED9318;
 			minimizedProjectReferenceProxies = 1;
@@ -179,6 +215,7 @@
 			projectDirPath = "";
 			projectRoot = "";
 			targets = (
+				A11500000000000000000009,
 				3B0457F004C19FCD6D2CA6C3 /* AliSnow */,
 				6979A3E4B86EB2A77FFBEC78 /* AliSnowTests */,
 			);
@@ -190,6 +227,7 @@
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				A11500000000000000000005 /* Localizable.xcstrings in Resources */,
 				261ED62CE98CE7D4B5659B21 /* Assets.xcassets in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
@@ -201,6 +239,8 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				A11500000000000000000003 /* ReleaseChecker.swift in Sources */,
+				A11500000000000000000001 /* SnowShaders.metal in Sources */,
 				BE5BCF409ED282DC13B1B4B3 /* AliSnowApp.swift in Sources */,
 				2EA0E3306A9532FB30AC75AB /* ComfortPolicy.swift in Sources */,
 				397988B53FF56AE8ACED5B20 /* DesktopObstacleTracker.swift in Sources */,
@@ -217,8 +257,16 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				A11500000000000000000008 /* RegressionTests.swift in Sources */,
 				94A82194F61BA047FC6A9249 /* AliSnowLogicTests.swift in Sources */,
 			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		A1150000000000000000000B /* UI Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				A11500000000000000000010 /* MenuTests.swift in Sources */,);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 /* End PBXSourcesBuildPhase section */
@@ -229,6 +277,7 @@
 			target = 3B0457F004C19FCD6D2CA6C3 /* AliSnow */;
 			targetProxy = 6856B5A6CF4F45C66D858301 /* PBXContainerItemProxy */;
 		};
+		A1150000000000000000000E /* AliSnow */ = {isa = PBXTargetDependency; target = 3B0457F004C19FCD6D2CA6C3; targetProxy = 6856B5A6CF4F45C66D858301; };
 /* End PBXTargetDependency section */
 
 /* Begin XCBuildConfiguration section */
@@ -305,7 +354,7 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
-				CODE_SIGN_ENTITLEMENTS = "";
+				CODE_SIGN_ENTITLEMENTS = AliSnow/AliSnow.entitlements;
 				COMBINE_HIDPI_IMAGES = YES;
 				CURRENT_PROJECT_VERSION = 1;
 				ENABLE_APP_SANDBOX = NO;
@@ -353,7 +402,7 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
-				CODE_SIGN_ENTITLEMENTS = "";
+				CODE_SIGN_ENTITLEMENTS = AliSnow/AliSnow.entitlements;
 				COMBINE_HIDPI_IMAGES = YES;
 				CURRENT_PROJECT_VERSION = 1;
 				ENABLE_APP_SANDBOX = NO;
@@ -457,6 +506,28 @@
 			};
 			name = Release;
 		};
+		A11500000000000000000011 /* Debug */ = {
+            isa = XCBuildConfiguration;
+            buildSettings = {
+                GENERATE_INFOPLIST_FILE = YES;
+                PRODUCT_NAME = "$(TARGET_NAME)";
+                PRODUCT_BUNDLE_IDENTIFIER = com.alisnow.AliSnowUITests;
+                TEST_TARGET_NAME = AliSnow;
+                ENABLE_APP_SANDBOX = NO;
+            };
+            name = Debug;
+        };
+		A11500000000000000000012 /* Release */ = {
+            isa = XCBuildConfiguration;
+            buildSettings = {
+                GENERATE_INFOPLIST_FILE = YES;
+                PRODUCT_NAME = "$(TARGET_NAME)";
+                PRODUCT_BUNDLE_IDENTIFIER = com.alisnow.AliSnowUITests;
+                TEST_TARGET_NAME = AliSnow;
+                ENABLE_APP_SANDBOX = NO;
+            };
+            name = Release;
+        };
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
@@ -487,6 +558,7 @@
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Debug;
 		};
+		A1150000000000000000000C /* UI configurations */ = {isa = XCConfigurationList; buildConfigurations = (A11500000000000000000011, A11500000000000000000012,); defaultConfigurationIsVisible = 0; defaultConfigurationName = Debug; };
 /* End XCConfigurationList section */
 	};
 	rootObject = 4B2C910568B75C2105644E3A /* Project object */;

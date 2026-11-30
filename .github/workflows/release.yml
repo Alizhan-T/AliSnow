@@ -23,7 +23,6 @@ jobs:
     runs-on: macos-15
     env:
       # Optional secrets/variables. If unset, Sparkle signing & appcast are skipped.
-      SPARKLE_PRIVATE_KEY: ${{ secrets.SPARKLE_PRIVATE_KEY }}
       SPARKLE_PUBLIC_KEY: ${{ vars.SPARKLE_PUBLIC_KEY }}
 
     steps:
@@ -34,13 +33,16 @@ jobs:
 
       - name: Resolve version & build number from tag
         id: meta
+        env:
+          REQUEST_VERSION: ${{ inputs.version }}
         run: |
           if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-            RAW="${{ inputs.version }}"
+            RAW="$REQUEST_VERSION"
           else
             RAW="${GITHUB_REF_NAME}"
           fi
           VERSION="${RAW#v}"
+          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] || { echo "Invalid version"; exit 1; }
           TAG="v${VERSION}"
           CORE="${VERSION%%[-+]*}"
           IFS='.' read -r MAJOR MINOR PATCH <<< "$CORE"
@@ -53,6 +55,9 @@ jobs:
       - name: Show Xcode environment
         run: xcodebuild -version
 
+      - name: Ensure Metal compiler is installed
+        run: xcrun metal --version || xcodebuild -downloadComponent MetalToolchain
+
       - name: Run unit tests
         run: |
           xcodebuild \
@@ -63,7 +68,36 @@ jobs:
             -destination "platform=macOS" \
             test
 
-      - name: Build Universal app, ad-hoc sign & package DMG
+      - name: Prepare Developer ID and notarization credentials
+        if: vars.NOTARIZE_RELEASES == 'true'
+        env:
+          CERT_P12: ${{ secrets.DEVELOPER_ID_P12 }}
+          CERT_PASSWORD: ${{ secrets.DEVELOPER_ID_P12_PASSWORD }}
+          API_KEY: ${{ secrets.NOTARY_API_KEY_P8 }}
+          KEY_ID: ${{ vars.NOTARY_KEY_ID }}
+          ISSUER: ${{ vars.NOTARY_ISSUER }}
+          IDENTITY: ${{ vars.DEVELOPER_ID_APPLICATION }}
+        run: |
+          set -euo pipefail
+          : "${CERT_P12:?}" "${CERT_PASSWORD:?}" "${API_KEY:?}" "${KEY_ID:?}" "${ISSUER:?}" "${IDENTITY:?}"
+          umask 077
+          cert="$RUNNER_TEMP/developer-id.p12"
+          key="$RUNNER_TEMP/notary.p8"
+          trap 'rm -f "$cert" "$key"' EXIT
+          kc="$RUNNER_TEMP/alisnow-signing.keychain-db"
+          password="$(openssl rand -hex 32)"
+          security create-keychain -p "$password" "$kc"
+          security unlock-keychain -p "$password" "$kc"
+          security list-keychains -d user -s "$kc" "$HOME/Library/Keychains/login.keychain-db"
+          printf '%s' "$CERT_P12" | base64 -D > "$cert"
+          security import "$cert" -k "$kc" -P "$CERT_PASSWORD" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$password" "$kc"
+          printf '%s' "$API_KEY" > "$key"
+          xcrun notarytool store-credentials AliSnowNotary --key "$key" --key-id "$KEY_ID" --issuer "$ISSUER"
+          echo "DEVELOPER_ID_APPLICATION=$IDENTITY" >> "$GITHUB_ENV"
+          echo "NOTARY_PROFILE=AliSnowNotary" >> "$GITHUB_ENV"
+
+      - name: Build Universal app, sign and package DMG
         run: |
           chmod +x scripts/build-dmg.sh
           ./scripts/build-dmg.sh "${{ steps.meta.outputs.version }}" "${{ steps.meta.outputs.build }}"
@@ -86,7 +120,8 @@ jobs:
           echo "sha256=$(cut -d ' ' -f1 SHA256SUMS.txt)" >> "$GITHUB_OUTPUT"
 
       - name: Sign DMG with Sparkle EdDSA & generate appcast.xml
-        if: ${{ env.SPARKLE_PRIVATE_KEY != '' }}
+        env:
+          SPARKLE_PRIVATE_KEY: ${{ secrets.SPARKLE_PRIVATE_KEY }}
         run: |
           set -euo pipefail
           VERSION="${{ steps.meta.outputs.version }}"
@@ -94,6 +129,8 @@ jobs:
           TAG="${{ steps.meta.outputs.tag }}"
           DMG="dist/AliSnow-${VERSION}.dmg"
 
+          if [[ -z "$SPARKLE_PRIVATE_KEY" && -z "$SPARKLE_PUBLIC_KEY" ]]; then exit 0; fi
+          : "${SPARKLE_PUBLIC_KEY:?Missing public key}" "${SPARKLE_PRIVATE_KEY:?Missing private key}"
           mkdir -p "$RUNNER_TEMP/sparkle"
           curl -fsSL "https://github.com/sparkle-project/Sparkle/releases/download/${SPARKLE_VERSION}/Sparkle-${SPARKLE_VERSION}.tar.xz" \
             | tar -xJ -C "$RUNNER_TEMP/sparkle"
@@ -131,33 +168,12 @@ jobs:
         run: |
           VERSION="${{ steps.meta.outputs.version }}"
           SHA="${{ steps.checksum.outputs.sha256 }}"
-          cat > "$RUNNER_TEMP/release-body.md" <<EOF
-          Universal macOS build (**Apple Silicon & Intel**, macOS 14.0+) · build ${{ steps.meta.outputs.build }}
-
-          ### Как открыть приложение при первом запуске
-          AliSnow подписан ad-hoc и **не нотаризован** Apple (у проекта нет платной Apple Developer Program; исходный код открыт, приложение можно собрать самому).
-
-          1. Скачайте **\`AliSnow-${VERSION}.dmg\`**, откройте его и перетащите **AliSnow** в **Программы (Applications)**.
-          2. Запустите AliSnow. macOS покажет предупреждение — нажмите **Готово**.
-          3. Откройте **Системные настройки → Конфиденциальность и безопасность**, прокрутите вниз и нажмите **«Всё равно открыть»** рядом с сообщением об AliSnow, затем подтвердите паролем.
-
-          Запасной вариант, если кнопки нет: снимите карантин в Терминале
-          \`\`\`bash
-          xattr -dr com.apple.quarantine /Applications/AliSnow.app
-          \`\`\`
-
-          <details><summary>English</summary>
-
-          AliSnow is ad-hoc signed and **not notarized**. After moving it to Applications, launch it once, then go to **System Settings → Privacy & Security** and click **Open Anyway**. Fallback: \`xattr -dr com.apple.quarantine /Applications/AliSnow.app\`.
-          </details>
-
-          ### SHA-256
-          \`\`\`
-          ${SHA}  AliSnow-${VERSION}.dmg
-          \`\`\`
-          EOF
-          sed -i '' 's/^          //' "$RUNNER_TEMP/release-body.md"
-          cat "$RUNNER_TEMP/release-body.md"
+          if [[ -n "${NOTARY_PROFILE:-}" ]]; then
+            SIGNING="Signed with Developer ID and notarized by Apple."
+          else
+            SIGNING="Ad-hoc signed. See the first-launch instructions in the README."
+          fi
+          printf 'Universal macOS 14+ build (Apple Silicon and Intel). %s\n\nSHA-256 for AliSnow-%s.dmg\n\n    %s\n' "$SIGNING" "$VERSION" "$SHA" > "$RUNNER_TEMP/release-body.md"
 
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
@@ -166,8 +182,31 @@ jobs:
           name: AliSnow ${{ steps.meta.outputs.tag }}
           body_path: ${{ runner.temp }}/release-body.md
           generate_release_notes: true
+          prerelease: ${{ contains(steps.meta.outputs.version, '-') }}
           fail_on_unmatched_files: false
           files: |
             dist/AliSnow-${{ steps.meta.outputs.version }}.dmg
             dist/SHA256SUMS.txt
             dist/appcast.xml
+
+      - name: Update public Homebrew tap
+        if: ${{ !contains(steps.meta.outputs.version, '-') }}
+        env:
+          GH_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+          VERSION: ${{ steps.meta.outputs.version }}
+          DIGEST: ${{ steps.checksum.outputs.sha256 }}
+        run: |
+          set -euo pipefail
+          if [[ -z "$GH_TOKEN" ]]; then
+            echo "::warning::DMG published. HOMEBREW_TAP_TOKEN is missing; the tap was not updated."
+            exit 0
+          fi
+          current="$(gh api repos/Alizhan-T/AliSnow/releases/latest --jq .tag_name)"
+          [[ "$current" == "v$VERSION" ]] || exit 0
+          python3 scripts/render-cask.py "$VERSION" "$DIGEST" > "$RUNNER_TEMP/alisnow.rb"
+          path="repos/Alizhan-T/homebrew-tap/contents/Casks/alisnow.rb"
+          existing="$(gh api "$path" --jq .sha)"
+          proposed="$(git hash-object "$RUNNER_TEMP/alisnow.rb")"
+          [[ "$existing" != "$proposed" ]] || exit 0
+          content="$(base64 < "$RUNNER_TEMP/alisnow.rb" | tr -d '\n')"
+          gh api --method PUT "$path" -f message="Update AliSnow to $VERSION" -f sha="$existing" -f content="$content" --silent
