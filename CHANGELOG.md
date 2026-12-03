@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Redesigned **Rain** and **Storm** modes: slender depth-varied raindrops with sharp heads, tapering fading tails, subtle per-drop tilt, cooler soft color, and reduced peak opacity (~0.35–0.44); 36% lighter Rain density and denser Storm without brightness stacking; replaced expanding splash rings with rare 2–3 foreground ballistic micro-droplets (0.20–0.35 s) on surfaces only; toned down bottom/window-top damp sheen; smoothed Storm lightning into a weak non-strobing atmospheric pulse that always disables under Reduce Motion.
+
 ## [1.3.3](https://github.com/Alizhan-T/AliSnow/releases/tag/v1.3.3) · 2026-11-30
 
 - Dramatically reduced CPU & idle overhead: replaced SwiftUI `MenuBarExtra` with a lightweight AppKit `NSStatusItem` + lazy `NSPopover`, lowered the overlay level below the Menu Bar, and ordered out hidden overlay windows (0.00% CPU / 20 MB RAM when paused; -39% CPU at 60 FPS, -51% CPU at 30 FPS on Apple M2).

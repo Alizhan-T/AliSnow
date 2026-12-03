@@ -34,7 +34,7 @@ enum ComfortPolicy {
         var contrastSoftness = comfortModeEnabled ? baseComfort * 0.45 : 0.0
         var motionScale = comfortModeEnabled ? (1.0 - baseComfort * 0.25) : 1.0
         var intensityMultiplier = 1.0
-        var allowLightning = true
+        var allowLightning = !environment.reduceMotion
         var reasons: [String] = []
 
         if autoComfortEnabled {

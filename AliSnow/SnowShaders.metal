@@ -248,17 +248,22 @@ kernel void updateWeather(
     float mScale = clamp(u.motionScale, 0.25, 1.0);
     uint mode = u.weatherMode;
 
-    // Handle active splash burst (for rain/storm droplets)
+    // Handle active splash burst (for foreground rain/storm surface impacts, 0.20..0.35s)
     if (p.splashTimer > 0.0) {
-        p.splashTimer -= dt * 4.2;
-        p.position += p.velocity * dt;
-        p.velocity.y += 420.0 * s * dt;
+        float decayRate = (p.spinSpeed > 1.0) ? p.spinSpeed : 3.6;
+        p.splashTimer -= dt * decayRate;
         if (p.splashTimer <= 0.0) {
             float seed = float(id) * 1.73 + u.time * 19.3;
+            float depthT = clamp((p.depth - 0.18) / 0.82, 0.0, 1.0);
+            float stormBoost = (mode == MODE_STORM) ? 1.22 : 1.0;
+            float speedVar = mix(0.88, 1.12, p.colorVariant);
             p.position.x = hash11(seed) * u.viewportSize.x;
             p.position.y = -20.0 * s - hash11(seed + 4.1) * 90.0 * s;
             p.splashTimer = 0.0;
-            p.velocity = float2(u.windStrength * 95.0 * s, mix(520.0, 980.0, p.depth) * s * mScale);
+            p.velocity = float2(
+                u.windStrength * mix(36.0, 128.0, depthT) * s * stormBoost * mScale,
+                mix(320.0, 860.0, depthT) * speedVar * s * stormBoost * mScale
+            );
         }
         particles[id] = p;
         return;
@@ -282,10 +287,13 @@ kernel void updateWeather(
         relaxRate = 3.0;
         p.rotation += p.spinSpeed * 0.95 * mScale * dt;
     } else if (mode == MODE_RAIN || mode == MODE_STORM) {
-        float stormBoost = (mode == MODE_STORM) ? 1.24 : 1.0;
-        float gust = (mode == MODE_STORM) ? (1.0 + 0.28 * sin(u.time * 1.9)) : 1.0;
-        targetVx = u.windStrength * gust * mix(52.0, 132.0, p.depth) * s * stormBoost * mScale;
-        targetVy = mix(480.0, 920.0, p.depth) * s * stormBoost * mScale;
+        float depthT = clamp((p.depth - 0.18) / 0.82, 0.0, 1.0);
+        float stormBoost = (mode == MODE_STORM) ? 1.22 : 1.0;
+        float gust = (mode == MODE_STORM) ? (1.0 + 0.26 * sin(u.time * 1.7 + p.phase * 0.25)) : 1.0;
+        float speedVar = mix(0.88, 1.12, p.colorVariant);
+        float driftVar = (hash11(p.phase * 7.3 + p.colorVariant * 13.1) - 0.5) * 18.0 * s;
+        targetVx = (u.windStrength * gust * mix(36.0, 128.0, depthT) * s + driftVar) * stormBoost * mScale;
+        targetVy = mix(320.0, 860.0, depthT) * speedVar * s * stormBoost * mScale;
         relaxRate = 6.2;
     } else if (mode == MODE_SAKURA) {
         float flutter = sin(u.time * mix(1.4, 2.6, p.depth) + p.phase);
@@ -335,10 +343,6 @@ kernel void updateWeather(
                     float sideSign = (toP.x >= 0.0) ? 1.0 : -1.0;
                     p.velocity.x += (dir.x * 860.0 + sideSign * 360.0) * falloff * s * dt;
                     p.velocity.y *= (1.0 - 0.52 * falloff);
-                    if (dist < radius * 0.50 && hash11(float(id) + u.time * 47.0) > 0.74) {
-                        p.splashTimer = 1.0;
-                        p.velocity = float2(dir.x * 150.0 * s, -110.0 * s);
-                    }
                 }
             } else if (mode == MODE_FIREFLIES) {
                 float2 tangent = float2(-dir.y, dir.x);
@@ -360,25 +364,37 @@ kernel void updateWeather(
         float hitThreshold = (mode == MODE_RAIN || mode == MODE_STORM) ? 24.0 * s : 12.0 * s;
         for (uint i = 0; i < u.obstacleCount; i++) {
             if (u.windowTopsEnabled == 0 && obstacles[i].kind < 0.5) continue;
+            if ((mode == MODE_RAIN || mode == MODE_STORM) && (obstacles[i].kind >= 0.5 || obstacles[i].weight < 0.5)) continue;
             float4 b = obstacles[i].bounds;
             if (p.position.x >= b.x && p.position.x <= (b.x + b.z)) {
                 float topY = b.y;
                 if (prevPos.y <= topY + 4.0 * s && p.position.y >= topY - 2.0 * s && p.position.y <= topY + hitThreshold) {
-                    if (p.depth > 0.42) {
-                        float deposit = (mode == MODE_RAIN || mode == MODE_STORM) ? 0.014 : 0.0095;
-                        atomic_fetch_add_explicit(&obstacleCaps[i], uint(deposit * FIXED_SCALE), memory_order_relaxed);
-
-                        if (mode == MODE_RAIN || mode == MODE_STORM) {
-                            p.position.y = topY - 1.0 * s;
-                            p.splashTimer = 1.0;
-                            float spread = (hash11(float(id) * 3.1 + u.time * 17.0) - 0.5) * 2.0;
-                            p.velocity = float2(spread * 135.0 * s, -mix(75.0, 165.0, p.depth) * s);
-                        } else {
-                            float seed = float(id) * 1.91 + u.time * 15.7;
-                            p.position.x = hash11(seed) * u.viewportSize.x;
-                            p.position.y = -24.0 * s - hash11(seed + 5.7) * 50.0 * s;
-                            p.velocity = float2(targetVx, targetVy);
+                    if (mode == MODE_RAIN || mode == MODE_STORM) {
+                        if (p.depth > 0.72) {
+                            atomic_fetch_add_explicit(&obstacleCaps[i], uint(0.006 * FIXED_SCALE), memory_order_relaxed);
+                            float seed = float(id) * 3.1 + u.time * 17.3;
+                            float splashChance = (mode == MODE_STORM) ? 0.20 : 0.14;
+                            if (hash11(seed) < splashChance) {
+                                float splashLife = mix(0.20, 0.35, hash11(seed + 13.7));
+                                p.position.y = topY - 1.0 * s;
+                                p.splashTimer = 1.0;
+                                p.spinSpeed = 1.0 / splashLife;
+                                p.rotation = hash11(seed + 29.3);
+                                p.velocity = float2(0.0);
+                            } else {
+                                p.position.x = hash11(seed + 5.1) * u.viewportSize.x;
+                                p.position.y = -20.0 * s - hash11(seed + 9.7) * 80.0 * s;
+                                p.velocity = float2(targetVx, targetVy);
+                            }
+                            particles[id] = p;
+                            return;
                         }
+                    } else if (p.depth > 0.42) {
+                        atomic_fetch_add_explicit(&obstacleCaps[i], uint(0.0095 * FIXED_SCALE), memory_order_relaxed);
+                        float seed = float(id) * 1.91 + u.time * 15.7;
+                        p.position.x = hash11(seed) * u.viewportSize.x;
+                        p.position.y = -24.0 * s - hash11(seed + 5.7) * 50.0 * s;
+                        p.velocity = float2(targetVx, targetVy);
                         particles[id] = p;
                         return;
                     }
@@ -405,7 +421,9 @@ kernel void updateWeather(
     } else {
         float normX = clamp(p.position.x / max(u.viewportSize.x, 1.0), 0.0, 0.9999);
         uint bin = min(uint(normX * float(u.heightmapBins)), max(u.heightmapBins, 1u) - 1u);
-        float maxDriftPx = (mode == MODE_SNOW || mode == MODE_BLIZZARD) ? 54.0 * s : 24.0 * s;
+        float maxDriftPx = (mode == MODE_SNOW || mode == MODE_BLIZZARD)
+            ? 54.0 * s
+            : ((mode == MODE_RAIN || mode == MODE_STORM) ? 0.0 : 24.0 * s);
         float groundOffset = (u.accumulationEnabled > 0.5) ? smoothedBottom[bin] * maxDriftPx : 0.0;
         float floorY = u.viewportSize.y - groundOffset;
 
@@ -413,15 +431,25 @@ kernel void updateWeather(
             if (u.accumulationEnabled > 0.5) {
                 float depositAmt = (mode == MODE_SNOW || mode == MODE_BLIZZARD)
                     ? 0.0055
-                    : ((mode == MODE_RAIN || mode == MODE_STORM) ? 0.012 : 0.0075);
+                    : ((mode == MODE_RAIN || mode == MODE_STORM) ? 0.005 : 0.0075);
                 depositHeight(bottomHeightmap, u.heightmapBins, normX, depositAmt);
             }
 
             if (mode == MODE_RAIN || mode == MODE_STORM) {
-                p.position.y = u.viewportSize.y - 2.0 * s;
-                p.splashTimer = 1.0;
-                float spread = (hash11(float(id) * 2.3 + u.time * 23.0) - 0.5) * 2.0;
-                p.velocity = float2(spread * 155.0 * s, -mix(85.0, 185.0, p.depth) * s);
+                float seed = float(id) * 2.3 + u.time * 23.7;
+                float splashChance = (mode == MODE_STORM) ? 0.20 : 0.14;
+                if (u.accumulationEnabled > 0.5 && p.depth > 0.72 && hash11(seed) < splashChance) {
+                    float splashLife = mix(0.20, 0.35, hash11(seed + 11.9));
+                    p.position.y = u.viewportSize.y - 1.0 * s;
+                    p.splashTimer = 1.0;
+                    p.spinSpeed = 1.0 / splashLife;
+                    p.rotation = hash11(seed + 27.1);
+                    p.velocity = float2(0.0);
+                } else {
+                    p.position.x = hash11(seed + 3.7) * u.viewportSize.x;
+                    p.position.y = -20.0 * s - hash11(seed + 8.3) * 85.0 * s;
+                    p.velocity = float2(targetVx, targetVy);
+                }
             } else {
                 float seed = float(id) * 1.37 + u.time * 13.7;
                 p.position.x = hash11(seed) * u.viewportSize.x;
@@ -673,22 +701,34 @@ vertex ParticleVertexOut particleVertex(
     float pxSize = p.size * s;
 
     float2 halfExtent;
+    float2 centerPos = p.position;
     float angle = p.rotation;
     float widthCoverage = 1.0;
 
     if (p.splashTimer > 0.0) {
-        float expand = (1.0 - p.splashTimer) * 1.25 + 0.55;
-        halfExtent = float2(max(pxSize * 1.35 * expand, 2.0));
+        float depthT = clamp((p.depth - 0.18) / 0.82, 0.0, 1.0);
+        float halfW = mix(10.0, 15.0, depthT) * s;
+        float halfH = mix(5.5, 8.5, depthT) * s;
+        centerPos = p.position + float2(0.0, -halfH + 1.0 * s);
+        halfExtent = float2(halfW, halfH);
         angle = 0.0;
     } else if (mode == MODE_RAIN || mode == MODE_STORM) {
+        float depthT = clamp((p.depth - 0.18) / 0.82, 0.0, 1.0);
         float speed = length(p.velocity);
-        float streakLen = clamp(speed * 0.018, 9.0 * s, 28.0 * s) * mix(0.65, 1.15, p.depth);
-        // Clamp minimum physical half-width >= 1.0 px to prevent subpixel shimmering on 1x and Retina displays
-        float desiredHalfW = mix(0.65, 1.15, p.depth) * s;
-        float clampedHalfW = max(desiredHalfW, 1.0);
-        widthCoverage = clamp(desiredHalfW / clampedHalfW, 0.45, 1.0);
+        float lenRand = mix(0.74, 1.28, hash11(p.phase * 3.17 + p.colorVariant * 11.3));
+        float thickRand = mix(0.78, 1.22, hash11(p.colorVariant * 19.7 + p.phase * 1.9));
+        float baseLen = mix(7.5, 25.0, pow(depthT, 1.15)) * s * lenRand;
+        float speedFactor = clamp(speed / (640.0 * s), 0.72, 1.32);
+        float streakLen = clamp(baseLen * speedFactor, 6.0 * s, 34.0 * s);
+        // Clamp minimum physical half-width >= 0.95 px to prevent subpixel shimmering while conserving energy
+        float desiredHalfW = mix(0.36, 0.92, pow(depthT, 1.15)) * s * thickRand;
+        float clampedHalfW = max(desiredHalfW, 0.95);
+        widthCoverage = clamp(desiredHalfW / clampedHalfW, 0.30, 1.0);
         halfExtent = float2(clampedHalfW, streakLen * 0.5);
-        angle = atan2(p.velocity.x, -p.velocity.y);
+        float baseAngle = atan2(-p.velocity.x, p.velocity.y);
+        float tiltMax = (mode == MODE_STORM) ? 0.095 : 0.065;
+        float tiltJitter = (hash11(p.phase * 17.3 + p.colorVariant * 5.9) - 0.5) * 2.0 * tiltMax;
+        angle = baseAngle + tiltJitter;
     } else if (mode == MODE_BLIZZARD) {
         // Energy-conserving velocity stretch eliminates temporal strobing at high blizzard speeds
         float speed = length(p.velocity);
@@ -723,7 +763,7 @@ vertex ParticleVertexOut particleVertex(
     float sn = sin(angle);
     float2 scaled = local * halfExtent;
     float2 rotated = float2(scaled.x * c - scaled.y * sn, scaled.x * sn + scaled.y * c);
-    float2 worldPos = p.position + rotated;
+    float2 worldPos = centerPos + rotated;
 
     ParticleVertexOut out;
     out.position = float4(toNDC(worldPos, u.viewportSize), 0.0, 1.0);
@@ -732,7 +772,7 @@ vertex ParticleVertexOut particleVertex(
     out.depth = p.depth;
     out.colorVariant = p.colorVariant;
     out.splashTimer = p.splashTimer;
-    out.flutterPhase = u.time * 2.2 + p.phase;
+    out.flutterPhase = (p.splashTimer > 0.0) ? p.rotation : (u.time * 2.2 + p.phase);
     out.focusFade = computeReadingFocusFade(p.position, obstacles, u.obstacleCount, u.readingFocusStrength, s);
     out.widthCoverage = widthCoverage;
     out.mode = mode;
@@ -748,16 +788,48 @@ fragment float4 particleFragment(
     float comfortAlpha = 1.0 - clamp(u.eyeComfort * 0.48 + u.contrastSoftness * 0.22, 0.0, 0.65);
     float combinedFade = in.focusFade * comfortAlpha;
 
-    // Rain / Storm Splash Burst (crisp 1px AA ring)
+    // Rain / Storm Splash Burst: 2-3 tiny ballistic droplets springing upward and sideways (no expanding rings)
     if (in.splashTimer > 0.0) {
-        float ringRadius = (1.0 - in.splashTimer) * 0.78 + 0.10;
-        float ringDist = abs(r - ringRadius);
-        float ring = crispStep(0.10, ringDist);
-        float dotCore = crispStep(0.26, r) * in.splashTimer;
-        float shape = max(ring * 0.85, dotCore);
+        float age = clamp(1.0 - in.splashTimer, 0.0, 1.0);
+        float seed = in.flutterPhase;
+        int dropletCount = (seed > 0.42) ? 3 : 2;
+        float2 origin = float2(0.0, 0.82);
+        float2 aspect = float2(1.75, 1.0);
+        float gravity = 2.6;
+
+        float shape = 0.0;
+        for (int k = 0; k < 3; k++) {
+            if (k >= dropletCount) break;
+            float vx;
+            float vy;
+            if (k == 0) {
+                vx = -mix(0.32, 0.78, hash11(seed * 11.3 + 1.7));
+                vy = -mix(1.45, 2.20, hash11(seed * 17.9 + 2.3));
+            } else if (k == 1) {
+                vx = mix(0.32, 0.78, hash11(seed * 23.1 + 3.1));
+                vy = -mix(1.45, 2.20, hash11(seed * 29.7 + 4.7));
+            } else {
+                vx = (hash11(seed * 37.3 + 5.9) - 0.5) * 0.55;
+                vy = -mix(1.85, 2.55, hash11(seed * 41.1 + 6.7));
+            }
+
+            float2 pos = origin + float2(vx * age, vy * age + 0.5 * gravity * age * age);
+            float2 velIso = float2(vx, vy + gravity * age) * aspect;
+            float velLen = max(length(velIso), 0.001);
+            float2 dirIso = velIso / velLen;
+            float segHalfLen = clamp(velLen * 0.042, 0.028, 0.105);
+            float dropRadius = mix(0.052, 0.082, hash11(seed * 53.7 + float(k) * 7.1)) * (0.65 + 0.35 * in.splashTimer);
+            float2 pIso = (uv - pos) * aspect;
+            float d = sdSegment(pIso, -dirIso * segHalfLen, dirIso * segHalfLen) - dropRadius;
+            shape = max(shape, crispStep(0.0, d));
+        }
+
         if (shape < 0.01) discard_fragment();
-        float3 col = applyComfortColor(float3(0.76, 0.90, 1.0), u.eyeComfort, u.contrastSoftness);
-        float a = shape * in.splashTimer * 0.66 * combinedFade;
+        float depthT = clamp((in.depth - 0.18) / 0.82, 0.0, 1.0);
+        float lifeFade = smoothstep(0.0, 0.12, age) * pow(clamp(in.splashTimer, 0.0, 1.0), 1.35);
+        float3 col = mix(float3(0.54, 0.65, 0.78), float3(0.72, 0.81, 0.90), depthT);
+        col = applyComfortColor(col, u.eyeComfort, u.contrastSoftness);
+        float a = clamp(shape * lifeFade * mix(0.24, 0.38, depthT) * combinedFade, 0.0, 0.40);
         return linearPremul(col, a);
     }
 
@@ -792,18 +864,35 @@ fragment float4 particleFragment(
         return linearPremul(col, a);
     }
 
-    // 2. Rain & Storm streaks — crisp 1px analytic AA edge, subpixel-safe coverage
+    // 2. Rain & Storm drops — slender teardrop with sharp head, tapering fading tail, cool soft tint
     if (in.mode == MODE_RAIN || in.mode == MODE_STORM) {
-        float xMask = crispStep(0.76, abs(uv.x));
-        float yTop = smoothstep(-0.92, 0.62, uv.y);
-        float yBot = crispStep(0.86, uv.y);
-        float shape = xMask * yTop * yBot;
-        if (shape < 0.01) discard_fragment();
+        float t = clamp((uv.y + 0.92) / 1.78, 0.0, 1.0);
+        // Teardrop width envelope: razor-thin tail -> gently fuller body -> pointed leading head (uv.y -> +0.86)
+        float tailTaper = pow(clamp(t / 0.80, 0.0, 1.0), 0.78);
+        float headTaper = sqrt(clamp(1.0 - pow(max((t - 0.76) / 0.24, 0.0), 1.85), 0.0, 1.0));
+        float halfWidth = mix(0.06, 0.78, tailTaper) * headTaper;
+
+        float radialMask = crispStep(0.0, abs(uv.x) - halfWidth);
+        float endMask = smoothstep(-0.96, -0.82, uv.y) * crispStep(0.86, uv.y);
+        float silhouette = radialMask * endMask;
+        if (silhouette < 0.005) discard_fragment();
+
+        float tailFade = pow(t, 1.55);
+        float headFocus = 0.78 + 0.28 * exp(-pow((t - 0.84) / 0.14, 2.0));
+        float coreRelief = 0.78 + 0.22 * (1.0 - clamp(abs(uv.x) / max(halfWidth, 0.05), 0.0, 1.0));
+        float shape = silhouette * tailFade * headFocus * coreRelief;
+        if (shape < 0.008) discard_fragment();
+
+        float depthT = clamp((in.depth - 0.18) / 0.82, 0.0, 1.0);
         float3 baseCol = (in.mode == MODE_STORM)
-            ? mix(float3(0.64, 0.76, 0.95), float3(0.88, 0.94, 1.0), in.depth)
-            : mix(float3(0.66, 0.82, 0.98), float3(0.91, 0.96, 1.0), in.depth);
+            ? mix(float3(0.46, 0.56, 0.70), float3(0.68, 0.77, 0.88), depthT)
+            : mix(float3(0.50, 0.61, 0.74), float3(0.72, 0.81, 0.90), depthT);
+        baseCol += float3(0.05, 0.06, 0.07) * smoothstep(0.65, 0.92, t) * depthT;
         float3 col = applyComfortColor(baseCol, u.eyeComfort, u.contrastSoftness);
-        float a = shape * mix(0.28, 0.68, in.depth) * in.widthCoverage * combinedFade;
+
+        float alphaVar = mix(0.82, 1.06, in.colorVariant);
+        float depthAlpha = mix(0.09, 0.40, pow(depthT, 1.25));
+        float a = clamp(shape * depthAlpha * alphaVar * in.widthCoverage * combinedFade, 0.0, 0.44);
         return linearPremul(col, a);
     }
 
@@ -933,14 +1022,22 @@ fragment float4 bottomDriftFragment(
     }
 
     if (mode == MODE_RAIN || mode == MODE_STORM) {
-        // Crisp specular water-line sheen along bottom edge (no blurry fog)
-        float waterHeight = clamp(h * 0.085, 0.015, 0.085);
-        float waterMask = crispStep(waterHeight, in.uv.y);
-        if (waterMask < 0.005) discard_fragment();
-        float ripple = 0.78 + 0.22 * sin(in.uv.x * 110.0 + u.time * 5.2);
-        float3 col = applyComfortColor(float3(0.74, 0.88, 1.0), u.eyeComfort, u.contrastSoftness);
-        float a = clamp(waterMask * h * ripple * 0.42 * comfortAlpha, 0.0, 0.36);
-        return linearPremul(col, a);
+        // Barely perceptible damp tint along the bottom edge with rare tiny micro-glints (no bright blue glow)
+        float dampHeight = clamp(h * 0.032, 0.008, 0.032);
+        if (in.uv.y > dampHeight) discard_fragment();
+        float edgeFade = 1.0 - smoothstep(0.0, dampHeight, in.uv.y);
+        float wetness = smoothstep(0.01, 0.14, h);
+
+        float cell = floor(in.uv.x * 420.0);
+        float cellHash = hash11(cell * 17.3 + 3.1);
+        float glintWave = pow(max(0.0, sin(u.time * (1.8 + cellHash * 2.2) + cellHash * 31.4)), 14.0);
+        float glint = smoothstep(0.975, 1.0, cellHash) * glintWave * smoothstep(dampHeight * 0.75, 0.0, in.uv.y);
+
+        float3 dampCol = mix(float3(0.48, 0.54, 0.62), float3(0.68, 0.74, 0.82), glint);
+        dampCol = applyComfortColor(dampCol, u.eyeComfort, u.contrastSoftness);
+        float a = clamp((edgeFade * 0.055 + glint * 0.075) * wetness * comfortAlpha, 0.0, 0.11);
+        if (a < 0.004) discard_fragment();
+        return linearPremul(dampCol, a);
     }
 
     // Sakura petals or Autumn leaves carpet (crisp top edge)
@@ -981,11 +1078,12 @@ vertex ObstacleCapOut obstacleCapVertex(
     };
 
     ObstacleRect obs = obstacles[iid];
-    float capFullness = (obs.kind < 0.5 && u.windowTopsEnabled == 0) ? 0.0 : smoothedCaps[iid];
+    bool isRainMode = (u.weatherMode == MODE_RAIN || u.weatherMode == MODE_STORM);
+    float capFullness = ((obs.kind < 0.5 && u.windowTopsEnabled == 0) || (isRainMode && obs.kind >= 0.5)) ? 0.0 : smoothedCaps[iid];
     float2 uv = corners[vid];
     float s = max(u.backingScale, 1.0);
 
-    float maxCapH = (obs.kind > 0.5 ? 16.0 : 14.0) * s;
+    float maxCapH = isRainMode ? (2.5 * s) : ((obs.kind > 0.5 ? 16.0 : 14.0) * s);
     float capH = maxCapH * clamp(capFullness, 0.0, 1.0);
 
     float2 pixelPos;
@@ -1024,8 +1122,12 @@ fragment float4 obstacleCapFragment(
         col = mix(float3(0.82, 0.90, 0.98), float3(1.0, 1.0, 1.0), 0.45 + 0.55 * topRim);
         baseAlpha = 0.88;
     } else if (in.mode == MODE_RAIN || in.mode == MODE_STORM) {
-        col = float3(0.76, 0.90, 1.0);
-        baseAlpha = 0.38;
+        float cell = floor(in.uv.x * 180.0);
+        float cellHash = hash11(cell * 23.7 + 1.9);
+        float glint = smoothstep(0.978, 1.0, cellHash)
+            * pow(max(0.0, sin(u.time * (1.6 + cellHash * 2.0) + cellHash * 29.0)), 14.0);
+        col = mix(float3(0.50, 0.56, 0.64), float3(0.70, 0.76, 0.84), glint);
+        baseAlpha = 0.06 + glint * 0.06;
     } else if (in.mode == MODE_SAKURA) {
         col = mix(float3(0.99, 0.68, 0.82), float3(1.0, 0.92, 0.96), in.uv.y);
         baseAlpha = 0.80;
@@ -1063,14 +1165,14 @@ fragment float4 atmosphereFragment(
 ) {
     if (u.lightningFlash < 0.005) discard_fragment();
 
-    float topSky = smoothstep(0.18, 1.0, in.uv.y);
+    float topSky = smoothstep(0.22, 1.0, in.uv.y);
     float edgeDist = length((in.uv - float2(0.5, 0.45)) * float2(1.1, 1.0));
-    float vignette = smoothstep(0.28, 0.95, edgeDist);
-    float comfortFlashScale = 1.0 - clamp(u.eyeComfort * 0.65 + u.contrastSoftness * 0.35, 0.0, 0.85);
-    float glow = mix(vignette, topSky, 0.55) * u.lightningFlash * comfortFlashScale;
+    float vignette = smoothstep(0.35, 0.98, edgeDist);
+    float comfortFlashScale = 1.0 - clamp(u.eyeComfort * 0.72 + u.contrastSoftness * 0.35, 0.0, 0.88);
+    float glow = mix(vignette * 0.65, topSky, 0.62) * u.lightningFlash * comfortFlashScale;
 
-    float3 col = applyComfortColor(float3(0.82, 0.88, 1.0), u.eyeComfort, u.contrastSoftness);
-    float a = clamp(glow * 0.24, 0.0, 0.24);
+    float3 col = applyComfortColor(float3(0.72, 0.79, 0.90), u.eyeComfort, u.contrastSoftness);
+    float a = clamp(glow * 0.10, 0.0, 0.10);
     return linearPremul(col, a);
 }
 

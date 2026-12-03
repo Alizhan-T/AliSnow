@@ -10,11 +10,18 @@
 
 <p>
   <a href="https://github.com/Alizhan-T/AliSnow/releases/latest">
-    <img src="https://img.shields.io/github/v/release/Alizhan-T/AliSnow?style=for-the-badge&logo=apple&label=Download%20DMG&color=2563EB" alt="Download Latest Release" />
+    <img src="https://img.shields.io/github/v/release/Alizhan-T/AliSnow?style=for-the-badge&logo=apple&label=Download%20App%20(.dmg)&color=2563EB" alt="Download AliSnow macOS App (.dmg)" />
   </a>
   <img src="https://img.shields.io/badge/macOS-14.0%2B-111827?style=for-the-badge&logo=macos&logoColor=white" alt="macOS 14.0+" />
-  <img src="https://img.shields.io/badge/Universal-Apple%20Silicon%20%26%20Intel-1F2937?style=for-the-badge" alt="Universal Binary" />
+  <img src="https://img.shields.io/badge/Universal-Apple%20Silicon%20%26%20Intel-1F2937?style=for-the-badge&logo=apple&logoColor=white" alt="Universal Binary" />
   <img src="https://img.shields.io/badge/Swift%206-Metal%20GPU-F05138?style=for-the-badge&logo=swift&logoColor=white" alt="Swift 6 + Metal" />
+</p>
+
+<p>
+  <strong>Direct macOS App Download:</strong>
+  <a href="https://github.com/Alizhan-T/AliSnow/releases/download/v1.3.2/AliSnow-1.3.2.dmg"><strong>AliSnow-1.3.2.dmg</strong></a>
+  ·
+  <a href="https://github.com/Alizhan-T/AliSnow/releases/latest">Latest Release &amp; SHA-256 Checksums</a>
 </p>
 
 <br />
@@ -37,8 +44,8 @@
 | :--- | :--- |
 | **Snow** | Multi-variety snowflakes — 6-arm dendritic ice crystals, irregular cottony fluff, and hex prisms (never flat round dots) with crystalline bottom snowdrifts. |
 | **Blizzard** | Gusting wind waves with energy-conserving velocity stretch (anti-strobe) and fast drift buildup. |
-| **Rain** | Subpixel-stable diagonal rain streaks, an invisible **cursor umbrella shield**, crisp water-line sheen, and splash bursts. |
-| **Storm** | Heavy downpour with wind gusts, intense splashes, and comfort-aware atmospheric lightning edge flashes. |
+| **Rain** | Slender depth-varied raindrops with sharp leading heads, tapering fading tails, subtle per-drop tilt, an invisible **cursor umbrella shield**, rare foreground surface micro-droplet splashes (bottom edge & window tops), and an understated damp edge sheen with tiny glints. |
+| **Storm** | Denser gusting downpour without harsh brightness stacking, rare foreground surface micro-splashes, and soft, non-strobing atmospheric lightning that respects Eye Comfort and disables automatically under Reduce Motion. |
 | **Sakura** | Tumbling cherry blossom petals with 3D flutter oscillation and soft pink fallen petal carpets. |
 | **Autumn** | Warm gold, amber, and crimson falling leaves gliding gently onto ledges and the bottom edge. |
 | **Fireflies** | Serene night atmosphere with pulsing warm-gold and mint bokeh orbs swirling around your cursor. |
@@ -64,16 +71,16 @@ Designed to look sharp without fatiguing your eyes during long coding or reading
 
 - **Native Physical Pixels & 1px Edges:** Locks `MTKView.drawableSize` to exact `convertToBacking` pixels on both Retina and 1x external monitors (no upscaling blur) with analytic 1px `fwidth` edges and true gamma-correct linear blending (`.bgra8Unorm_srgb` + `srgbToLinear`).
 - **Reading Focus:** Smoothly dims particles over open application windows with event-driven & per-frame interpolated obstacle tracking — zero jumping when dragging windows.
-- **Eye Comfort & Auto-Comfort:** Quick **Comfort** toggle and softening slider in the Menu Bar HUD, plus automatic comfort adaptation at **Night (21:00–07:00)**, at **Low Screen Brightness**, under macOS **Reduce Motion** (slows motion & disables storm lightning), and in **Low Power Mode**.
+- **Eye Comfort & Auto-Comfort:** Quick **Comfort** toggle and softening slider in the Menu Bar HUD, plus automatic comfort adaptation at **Night (21:00–07:00)**, at **Low Screen Brightness**, under macOS **Reduce Motion** (slows motion & always disables storm lightning), and in **Low Power Mode**.
 - **Display-Preserving Overlays:** Reconciles overlay windows by `CGDirectDisplayID` so changing display layout or scaling preserves accumulated snowdrifts.
 
 ---
 
 ## How to Download & Open on Your Mac
 
-### Step 1 — Download the latest `.dmg`
-1. Open [**GitHub Releases (Latest)**](https://github.com/Alizhan-T/AliSnow/releases/latest).
-2. Under **Assets**, download **`AliSnow-<version>.dmg`** (Universal binary for both Apple Silicon M1–M4 and Intel Macs, macOS 14.0+).
+### Step 1 — Download the macOS App (`.dmg`)
+1. Download the app directly: [**Download AliSnow-1.3.2.dmg**](https://github.com/Alizhan-T/AliSnow/releases/download/v1.3.2/AliSnow-1.3.2.dmg) (Universal binary for Apple Silicon M1–M4 and Intel Macs, macOS 14.0+).
+2. Or browse all builds & checksums on [**GitHub Releases (Latest)**](https://github.com/Alizhan-T/AliSnow/releases/latest).
 
 ### Step 2 — Install into Applications
 1. Double-click the downloaded `AliSnow-*.dmg`.
@@ -125,6 +132,13 @@ Measured on **MacBook Air (Apple M2, 8 GB, macOS 27.2.1, Built-in Liquid Retina 
 | **Active** (Snow, 60 FPS) | `10.20%` / `9.35%` (peak `12.00%`) · `122 MB` | **`6.20%`** / **`6.27%`** (peak `7.60%`) · `122 MB` | **-39% median CPU** |
 | **Eco** (Snow, 30 FPS) | `8.10%` / `6.85%` (peak `10.10%`) · `92 MB` | **`4.00%`** / **`3.98%`** (peak `4.50%`) · `122 MB` | **-51% median CPU** |
 | **Paused** (weather off) | `0.00%` / `0.73%` (peak `3.20%`) · `51 MB` | **`0.00%`** / **`0.00%`** (peak **`0.00%`**) · **`20 MB`** | **0.00% peak CPU · -61% RAM** |
+
+Rain & Storm redesign CPU medians (Release builds, default presets at 60 FPS, 3 runs × `top -l 31 -s 1 -pid <pid>`):
+
+| Mode | Before (Median of 3 runs) | After (Median of 3 runs) | Improvement |
+| :--- | :---: | :---: | :--- |
+| **Rain** (60 FPS) | `6.85%` | **`5.40%`** | **-21% median CPU** |
+| **Storm** (60 FPS) | `6.30%` | **`5.40%`** | **-14% median CPU** |
 
 ---
 
@@ -180,12 +194,16 @@ AliSnow/
 ├── SnowShaders.metal            # 15 GPU kernels/shaders (6-arm crystals, fluff, carving, debris & Santa)
 └── Assets.xcassets              # Squircle macOS AppIcon & accent color
 AliSnowTests/
-└── AliSnowLogicTests.swift      # Unit tests for settings, comfort, geometry, drifts & Santa
+├── AliSnowLogicTests.swift      # Unit tests for settings, comfort, density, lightning, drifts & Santa
+└── RegressionTests.swift        # Regression & compiled Metal compute shader tests
+AliSnowUITests/
+└── MenuTests.swift              # Menu bar HUD & Settings UI automation test
 docs/
 ├── images/                      # README hero banner, weather grid, app icon & Santa sprite
 └── homebrew-tap/                # Personal Homebrew Cask formula & tap guide
 scripts/
-└── build-dmg.sh                 # Universal Release builder, ad-hoc signer & DMG packager
+├── build-dmg.sh                 # Universal Release builder, ad-hoc signer & DMG packager
+└── profile-energy.sh            # CPU & powermetrics profiling helper
 ```
 
 ## Project resources
