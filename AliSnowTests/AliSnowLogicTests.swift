@@ -354,4 +354,98 @@ final class AliSnowLogicTests: XCTestCase {
         XCTAssertTrue(events.isEmpty)
         XCTAssertTrue(interpolator.isSettled)
     }
+
+    // MARK: - Rain & Storm Redesign Tests
+
+    func testRainAndStormParticleDensityScaling() {
+        let maxCount = 2500
+        let snowAtDefaultRain = SnowRenderer.resolvedParticleCount(
+            maxCount: maxCount,
+            mode: .snow,
+            intensity: WeatherMode.rain.defaultIntensity,
+            intensityMultiplier: 1.0
+        )
+        let rainDefault = SnowRenderer.resolvedParticleCount(
+            maxCount: maxCount,
+            mode: .rain,
+            intensity: WeatherMode.rain.defaultIntensity,
+            intensityMultiplier: 1.0
+        )
+        // Rain is 30-40% less dense than the baseline 1.0 scale
+        let rainRatio = Double(rainDefault) / Double(snowAtDefaultRain)
+        XCTAssertGreaterThanOrEqual(rainRatio, 0.60)
+        XCTAssertLessThanOrEqual(rainRatio, 0.70)
+
+        // Rain scales monotonically with the intensity slider and comfort multiplier
+        let rainLow = SnowRenderer.resolvedParticleCount(maxCount: maxCount, mode: .rain, intensity: 0.2, intensityMultiplier: 1.0)
+        let rainHigh = SnowRenderer.resolvedParticleCount(maxCount: maxCount, mode: .rain, intensity: 1.0, intensityMultiplier: 1.0)
+        let rainComfort = SnowRenderer.resolvedParticleCount(maxCount: maxCount, mode: .rain, intensity: 0.68, intensityMultiplier: 0.75)
+        XCTAssertLessThan(rainLow, rainDefault)
+        XCTAssertLessThan(rainDefault, rainHigh)
+        XCTAssertLessThan(rainComfort, rainDefault)
+
+        // Storm is denser than Rain both at same slider position and at default presets
+        let stormSameIntensity = SnowRenderer.resolvedParticleCount(
+            maxCount: maxCount,
+            mode: .storm,
+            intensity: WeatherMode.rain.defaultIntensity,
+            intensityMultiplier: 1.0
+        )
+        let stormDefault = SnowRenderer.resolvedParticleCount(
+            maxCount: maxCount,
+            mode: .storm,
+            intensity: WeatherMode.storm.defaultIntensity,
+            intensityMultiplier: 1.0
+        )
+        XCTAssertGreaterThan(stormSameIntensity, rainDefault)
+        XCTAssertGreaterThan(stormDefault, rainDefault)
+
+        // Untouched modes preserve their exact scaling
+        XCTAssertEqual(SnowRenderer.resolvedParticleCount(maxCount: maxCount, mode: .snow, intensity: 0.60, intensityMultiplier: 1.0), 1500)
+        XCTAssertEqual(SnowRenderer.resolvedParticleCount(maxCount: maxCount, mode: .sakura, intensity: 0.45, intensityMultiplier: 1.0), 1125)
+        XCTAssertEqual(SnowRenderer.resolvedParticleCount(maxCount: maxCount, mode: .autumn, intensity: 0.40, intensityMultiplier: 1.0), 1000)
+        XCTAssertEqual(SnowRenderer.resolvedParticleCount(maxCount: maxCount, mode: .fireflies, intensity: 0.35, intensityMultiplier: 1.0), 122)
+    }
+
+    func testStormLightningEnvelopeIsUnimodalAndRespectsComfortAndReduceMotion() {
+        let duration: Float = 0.90
+        let peak: Float = 0.55
+        XCTAssertEqual(SnowRenderer.stormLightningEnvelope(age: 0, peak: peak, duration: duration, eyeComfort: 0), 0, accuracy: 0.0001)
+        XCTAssertEqual(SnowRenderer.stormLightningEnvelope(age: duration, peak: peak, duration: duration, eyeComfort: 0), 0, accuracy: 0.0001)
+
+        // Verify strictly unimodal pulse (single smooth rise then smooth decay, zero strobing)
+        var samples: [Float] = []
+        let steps = 90
+        for i in 0...steps {
+            let t = duration * Float(i) / Float(steps)
+            samples.append(SnowRenderer.stormLightningEnvelope(age: t, peak: peak, duration: duration, eyeComfort: 0))
+        }
+        let maxVal = samples.max() ?? 0
+        let peakIdx = samples.firstIndex(of: maxVal) ?? 0
+        XCTAssertGreaterThan(maxVal, 0.50)
+        XCTAssertLessThanOrEqual(maxVal, peak + 0.001)
+        XCTAssertGreaterThan(peakIdx, 5)
+        XCTAssertLessThan(peakIdx, steps - 5)
+        for i in 1...peakIdx {
+            XCTAssertGreaterThanOrEqual(samples[i], samples[i - 1] - 0.0001)
+        }
+        for i in (peakIdx + 1)...steps {
+            XCTAssertLessThanOrEqual(samples[i], samples[i - 1] + 0.0001)
+        }
+
+        // Higher Eye Comfort noticeably softens the flash peak
+        let peakNoComfort = SnowRenderer.stormLightningEnvelope(age: duration * 0.24, peak: peak, duration: duration, eyeComfort: 0.0)
+        let peakHighComfort = SnowRenderer.stormLightningEnvelope(age: duration * 0.24, peak: peak, duration: duration, eyeComfort: 0.8)
+        XCTAssertLessThan(peakHighComfort, peakNoComfort * 0.65)
+
+        // Reduce Motion disables lightning even when Auto-Comfort is turned off
+        let reduceMotionEnv = ComfortEnvironment(hourOfDay: 14, displayBrightness: 0.8, reduceMotion: true, lowPowerMode: false)
+        let state = ComfortPolicy.evaluate(
+            comfortModeEnabled: false,
+            userEyeComfort: 0.0,
+            autoComfortEnabled: false,
+            environment: reduceMotionEnv
+        )
+        XCTAssertFalse(state.allowLightning)
+    }
 }

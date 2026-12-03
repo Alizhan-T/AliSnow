@@ -120,4 +120,102 @@ final class RegressionTests: XCTestCase {
             XCTAssertEqual(cap.contents().load(as: UInt32.self) > 0, enabled == 1)
         }
     }
+
+    func testRainSplashesAreForegroundSurfaceOnlyAndShortLived() throws {
+        guard let device = MTLCreateSystemDefaultDevice() else { throw XCTSkip("Metal device unavailable") }
+        let library: MTLLibrary
+        if let defaultLibrary = device.makeDefaultLibrary() {
+            library = defaultLibrary
+        } else if let url = Bundle.main.url(forResource: "SnowShaders", withExtension: "metal") {
+            let source = try String(contentsOf: url, encoding: .utf8)
+            library = try device.makeLibrary(source: source, options: nil)
+        } else {
+            XCTFail("Neither default.metallib nor SnowShaders.metal is available in the app bundle")
+            return
+        }
+
+        let function = try XCTUnwrap(library.makeFunction(name: "updateWeather"))
+        let pipeline = try device.makeComputePipelineState(function: function)
+        let queue = try XCTUnwrap(device.makeCommandQueue())
+
+        // 200 background drops (depth <= 0.72) + 200 foreground drops (depth > 0.72) hitting the screen bottom
+        let halfCount = 200
+        let totalCount = halfCount * 2
+        var initial: [WeatherParticle] = []
+        initial.reserveCapacity(totalCount)
+        for i in 0..<totalCount {
+            let isForeground = i >= halfCount
+            let depth: Float = isForeground ? 0.88 : 0.45
+            initial.append(WeatherParticle(
+                position: SIMD2<Float>(Float(20 + (i % 100) * 7), 598),
+                velocity: SIMD2<Float>(0, 700),
+                size: 3,
+                depth: depth,
+                phase: Float(i) * 0.37,
+                alpha: 0.7,
+                rotation: 0,
+                spinSpeed: 0,
+                colorVariant: Float(i % 17) / 17.0,
+                splashTimer: 0
+            ))
+        }
+
+        var uniforms = WeatherUniforms(
+            viewportSize: .init(800, 600), mousePosition: .init(400, 300), prevMousePosition: .init(400, 300),
+            mouseVelocity: .zero, deltaTime: 1.0 / 60, time: 3.7, windStrength: 0.3, cursorRadius: 120,
+            cursorEnabled: 1, backingScale: 1, lightningFlash: 0, accumulationEnabled: 1, eyeComfort: 0.35,
+            readingFocusStrength: 1, motionScale: 1, contrastSoftness: 0.15, santaActive: 0, santaCenterX: 0,
+            santaDirection: 1, windowTopsEnabled: 1, debrisCount: 0, particleCount: UInt32(totalCount),
+            weatherMode: WeatherMode.rain.shaderIndex, obstacleCount: 0, heightmapBins: 16
+        )
+
+        let particlesBuf = try XCTUnwrap(device.makeBuffer(
+            bytes: initial,
+            length: MemoryLayout<WeatherParticle>.stride * totalCount,
+            options: .storageModeShared
+        ))
+        let obstacleBuf = try XCTUnwrap(device.makeBuffer(length: MemoryLayout<ObstacleRect>.stride, options: .storageModeShared))
+        let floorBuf = try XCTUnwrap(device.makeBuffer(length: 4 * 16, options: .storageModeShared))
+        let capBuf = try XCTUnwrap(device.makeBuffer(length: 4, options: .storageModeShared))
+        let smoothBuf = try XCTUnwrap(device.makeBuffer(length: 4 * 16, options: .storageModeShared))
+        memset(floorBuf.contents(), 0, floorBuf.length)
+        memset(smoothBuf.contents(), 0, smoothBuf.length)
+
+        let commands = try XCTUnwrap(queue.makeCommandBuffer())
+        let encoder = try XCTUnwrap(commands.makeComputeCommandEncoder())
+        encoder.setComputePipelineState(pipeline)
+        encoder.setBuffer(particlesBuf, offset: 0, index: 0)
+        encoder.setBytes(&uniforms, length: MemoryLayout<WeatherUniforms>.stride, index: 1)
+        encoder.setBuffer(obstacleBuf, offset: 0, index: 2)
+        encoder.setBuffer(floorBuf, offset: 0, index: 3)
+        encoder.setBuffer(capBuf, offset: 0, index: 4)
+        encoder.setBuffer(smoothBuf, offset: 0, index: 5)
+        let tg = MTLSize(width: min(pipeline.maxTotalThreadsPerThreadgroup, 64), height: 1, depth: 1)
+        encoder.dispatchThreads(MTLSize(width: totalCount, height: 1, depth: 1), threadsPerThreadgroup: tg)
+        encoder.endEncoding()
+        commands.commit()
+        commands.waitUntilCompleted()
+        XCTAssertNil(commands.error)
+
+        let out = particlesBuf.contents().bindMemory(to: WeatherParticle.self, capacity: totalCount)
+        var bgSplashes = 0
+        var fgSplashes = 0
+        for i in 0..<totalCount {
+            if out[i].splashTimer > 0 {
+                if i < halfCount {
+                    bgSplashes += 1
+                } else {
+                    fgSplashes += 1
+                    let lifetime = 1.0 / out[i].spinSpeed
+                    XCTAssertGreaterThanOrEqual(lifetime, 0.19)
+                    XCTAssertLessThanOrEqual(lifetime, 0.36)
+                    XCTAssertEqual(out[i].velocity, .zero)
+                }
+            }
+        }
+        // Background drops never splash; foreground splashes occur rarely (around ~14% of impacts)
+        XCTAssertEqual(bgSplashes, 0)
+        XCTAssertGreaterThan(fgSplashes, 5)
+        XCTAssertLessThan(fgSplashes, 65)
+    }
 }

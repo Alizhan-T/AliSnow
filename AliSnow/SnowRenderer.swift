@@ -147,7 +147,10 @@ final class SnowRenderer: NSObject, MTKViewDelegate {
     private var obstacleCount: Int = 0
     private var santaState = SantaPlowState()
     private var lightningFlash: Float = 0
-    private var nextLightningTime: Float = 5.0
+    private var lightningAge: Float = -1
+    private var lightningPeak: Float = 0
+    private var lightningDuration: Float = 0.85
+    private var nextLightningTime: Float = 9.0
     // Simulation buffers are shared and persist between frames. The CPU may touch them
     // only once the last GPU submission has finished using them.
     private var lastSubmission: MTLCommandBuffer?
@@ -214,10 +217,57 @@ final class SnowRenderer: NSObject, MTKViewDelegate {
         didSet { recalculateActiveParticles() }
     }
 
-    private func recalculateActiveParticles() {
+    nonisolated static func resolvedParticleCount(
+        maxCount: Int,
+        mode: WeatherMode,
+        intensity: Double,
+        intensityMultiplier: Double
+    ) -> Int {
         let clamped = max(0.08, min(1.0, intensity * intensityMultiplier))
-        let modeScale: Double = (weatherMode == .fireflies) ? 0.14 : 1.0
-        activeParticleCount = max(40, Int(Double(maxParticleCount) * clamped * modeScale))
+        let modeScale: Double
+        switch mode {
+        case .fireflies:
+            modeScale = 0.14
+        case .rain:
+            modeScale = 0.64
+        case .storm:
+            modeScale = 0.88
+        case .snow, .blizzard, .sakura, .autumn:
+            modeScale = 1.0
+        }
+        return max(40, Int(Double(maxCount) * clamped * modeScale))
+    }
+
+    /// Smooth single-pulse atmospheric storm lightning envelope (soft rise + gentle fade, zero strobing).
+    nonisolated static func stormLightningEnvelope(
+        age: Float,
+        peak: Float,
+        duration: Float,
+        eyeComfort: Float
+    ) -> Float {
+        guard age >= 0, duration > 0, age < duration, peak > 0 else { return 0 }
+        let u = min(max(age / duration, 0), 1)
+        let riseEnd: Float = 0.24
+        let pulse: Float
+        if u <= riseEnd {
+            let t = u / riseEnd
+            pulse = t * t * (3.0 - 2.0 * t)
+        } else {
+            let t = (u - riseEnd) / (1.0 - riseEnd)
+            let s = 1.0 - (t * t * (3.0 - 2.0 * t))
+            pulse = pow(max(s, 0), 1.25)
+        }
+        let comfortScale = 1.0 - min(max(eyeComfort, 0), 1) * 0.55
+        return min(max(pulse * peak * comfortScale, 0), 1)
+    }
+
+    private func recalculateActiveParticles() {
+        activeParticleCount = Self.resolvedParticleCount(
+            maxCount: maxParticleCount,
+            mode: weatherMode,
+            intensity: intensity,
+            intensityMultiplier: intensityMultiplier
+        )
     }
 
     var activeParticlesReadout: Int { activeParticleCount }
@@ -490,7 +540,7 @@ final class SnowRenderer: NSObject, MTKViewDelegate {
         let scale = Float(mtkView?.window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2.0)
         let events = obstacleInterpolator.updateTargets(obstacles, rapidMoveThresholdPx: 32.0 * scale)
 
-        guard isSnowing && accumulationEnabled && weatherMode.supportsAccumulation && !events.isEmpty else {
+        guard isSnowing && accumulationEnabled && weatherMode.supportsAccumulation && weatherMode.accumulationStyle != .splash && !events.isEmpty else {
             return
         }
 
@@ -601,7 +651,7 @@ final class SnowRenderer: NSObject, MTKViewDelegate {
 
     /// Spawns directional powder spray & snow clumps along the continuous cursor swipe segment [prevMouse, mousePos].
     private func spawnCursorSweepDebris(prevMouse: SIMD2<Float>, mousePos: SIMD2<Float>, mouseVel: SIMD2<Float>, scale: Float) {
-        guard cursorInteractionEnabled && accumulationEnabled && weatherMode.supportsAccumulation else { return }
+        guard cursorInteractionEnabled && accumulationEnabled && weatherMode.supportsAccumulation && weatherMode.accumulationStyle != .splash else { return }
         let stepDist = simd_length(mousePos - prevMouse)
         let speed = simd_length(mouseVel)
         guard stepDist > 2.0 * scale || speed > 40.0 * scale else { return }
@@ -788,7 +838,7 @@ final class SnowRenderer: NSObject, MTKViewDelegate {
 
     func clearAccumulation(animated: Bool = false) {
         finishSharedBufferWork()
-        if animated && isSnowing && viewportSize.x > 1 && weatherMode.supportsAccumulation {
+        if animated && isSnowing && viewportSize.x > 1 && weatherMode.supportsAccumulation && weatherMode.accumulationStyle != .splash {
             let scale = Float(mtkView?.window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2.0)
             let smoothBottom = smoothedBottomBuffer.contents().bindMemory(to: Float.self, capacity: Self.heightmapBinCount)
             for bin in stride(from: 0, to: Self.heightmapBinCount, by: 4) {
@@ -837,9 +887,12 @@ final class SnowRenderer: NSObject, MTKViewDelegate {
         for i in 0..<maxParticleCount {
             ptr[i].splashTimer = 0
         }
-        // Recalculate active particle count for mode (e.g. fireflies uses fewer, larger glowing orbs)
-        let currentIntensity = intensity
-        intensity = currentIntensity
+        lightningFlash = 0
+        lightningAge = -1
+        lightningPeak = 0
+        nextLightningTime = elapsedTime + Float.random(in: 7.0...14.0)
+        // Recalculate active particle count for mode (e.g. fireflies, rain, storm)
+        recalculateActiveParticles()
     }
 
     func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) {
@@ -1003,17 +1056,35 @@ final class SnowRenderer: NSObject, MTKViewDelegate {
 
         let hasActiveDebris = elapsedTime <= debrisActiveUntil
 
-        // Occasional realistic lightning flash in Storm mode (disabled automatically under Reduce Motion)
+        // Subtle non-strobing atmospheric lightning in Storm mode (respects Eye Comfort & Reduce Motion)
         if weatherMode == .storm && allowLightning {
-            if elapsedTime >= nextLightningTime {
-                lightningFlash = Float.random(in: 0.72...1.0)
-                nextLightningTime = elapsedTime + Float.random(in: 5.5...13.0)
+            if lightningAge < 0 && elapsedTime >= nextLightningTime {
+                lightningAge = 0
+                lightningPeak = Float.random(in: 0.40...0.62)
+                lightningDuration = Float.random(in: 0.75...1.05)
+                nextLightningTime = elapsedTime + Float.random(in: 11.0...22.0)
+            }
+            if lightningAge >= 0 {
+                lightningAge += dt
+                if lightningAge >= lightningDuration {
+                    lightningAge = -1
+                    lightningPeak = 0
+                    lightningFlash = 0
+                } else {
+                    lightningFlash = Self.stormLightningEnvelope(
+                        age: lightningAge,
+                        peak: lightningPeak,
+                        duration: lightningDuration,
+                        eyeComfort: eyeComfort
+                    )
+                }
             } else {
-                lightningFlash *= exp(-6.8 * dt)
-                if lightningFlash < 0.004 { lightningFlash = 0 }
+                lightningFlash = 0
             }
         } else {
             lightningFlash = 0
+            lightningAge = -1
+            lightningPeak = 0
         }
 
         var uniforms = WeatherUniforms(
