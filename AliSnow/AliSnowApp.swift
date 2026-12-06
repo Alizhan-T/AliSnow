@@ -34,15 +34,17 @@ final class SnowOverlayManager: ObservableObject {
     private var cancellables: Set<AnyCancellable> = []
     private var distributedObservers: [NSObjectProtocol] = []
     private var idleObstacleTimer: Timer?
-    private var dragObstacleTimer: Timer?
     private var comfortTimer: Timer?
     private var fullscreenCheckTimer: Timer?
     private var isScanInFlight = false
     private var scanRequestedWhileBusy = false
-    private var recentWindowDragUntil: Date = .distantPast
+    private var dragInProgress = false
     private var lastDragDispatchTime: CFTimeInterval = 0
-    private var cachedFinderIcons: [CGRect] = []
+    private var cachedFinderIcons: [DesktopIcon] = []
     private var lastFinderScanDate: Date = .distantPast
+    private var dockApp: NSRunningApplication?
+    private var cachedAXDockPanel: CGRect?
+    private var lastDockCheck = -Double.infinity
     private var dragEventMonitor: Any?
     private var lastScanConfig: ScanConfigSnapshot?
 
@@ -89,7 +91,6 @@ final class SnowOverlayManager: ObservableObject {
     private var needsObstacleScan: Bool {
         let needsAccumulationScan = settings.accumulationEnabled
             && settings.weatherMode.supportsAccumulation
-            && (settings.desktopFoldersEnabled || settings.windowTopsEnabled)
         return needsAccumulationScan || settings.readingFocusEnabled
     }
 
@@ -330,8 +331,6 @@ final class SnowOverlayManager: ObservableObject {
     private func stopAllTimersAndMonitors() {
         idleObstacleTimer?.invalidate()
         idleObstacleTimer = nil
-        dragObstacleTimer?.invalidate()
-        dragObstacleTimer = nil
         comfortTimer?.invalidate()
         comfortTimer = nil
         fullscreenCheckTimer?.invalidate()
@@ -348,21 +347,24 @@ final class SnowOverlayManager: ObservableObject {
             Task { @MainActor [weak self] in
                 guard let self, self.hasAnyRenderingDisplay, self.needsObstacleScan else { return }
                 if isMouseUp {
-                    self.recentWindowDragUntil = Date().addingTimeInterval(0.35)
-                    self.lastFinderScanDate = .distantPast
+                    guard self.dragInProgress else { return }
+                    self.dragInProgress = false
+                    if self.settings.desktopFoldersEnabled && NSWorkspace.shared.frontmostApplication?.bundleIdentifier == "com.apple.finder" {
+                        self.lastFinderScanDate = .distantPast
+                    }
                     self.triggerObstacleScanNow()
                     return
                 }
+                self.dragInProgress = true
                 guard now - self.lastDragDispatchTime >= 0.10 else { return }
                 self.lastDragDispatchTime = now
-                self.recentWindowDragUntil = Date().addingTimeInterval(0.45)
-                self.ensureDragTimerRunning()
                 self.triggerObstacleScanNow()
             }
         }
     }
 
     private func removeDragEventMonitor() {
+        dragInProgress = false
         if let monitor = dragEventMonitor {
             NSEvent.removeMonitor(monitor)
             dragEventMonitor = nil
@@ -380,7 +382,11 @@ final class SnowOverlayManager: ObservableObject {
         let shouldScanObstacles = renderingActive && needsObstacleScan
 
         if shouldScanObstacles {
-            installDragEventMonitorIfNeeded()
+            if settings.readingFocusEnabled || settings.windowTopsEnabled || settings.desktopFoldersEnabled {
+                installDragEventMonitorIfNeeded()
+            } else {
+                removeDragEventMonitor()
+            }
             if idleObstacleTimer == nil {
                 // Low-frequency fallback window check with tolerance for macOS timer coalescing
                 let timer = Timer.scheduledTimer(withTimeInterval: 2.0, repeats: true) { [weak self] _ in
@@ -394,8 +400,6 @@ final class SnowOverlayManager: ObservableObject {
         } else {
             idleObstacleTimer?.invalidate()
             idleObstacleTimer = nil
-            dragObstacleTimer?.invalidate()
-            dragObstacleTimer = nil
             removeDragEventMonitor()
         }
 
@@ -432,25 +436,6 @@ final class SnowOverlayManager: ObservableObject {
         }
     }
 
-    private func ensureDragTimerRunning() {
-        guard dragObstacleTimer == nil else { return }
-        let timer = Timer.scheduledTimer(withTimeInterval: 0.12, repeats: true) { [weak self] _ in
-            Task { @MainActor [weak self] in
-                guard let self else { return }
-                if Date() > self.recentWindowDragUntil || !self.hasAnyRenderingDisplay {
-                    self.dragObstacleTimer?.invalidate()
-                    self.dragObstacleTimer = nil
-                    return
-                }
-                self.triggerObstacleScanNow()
-            }
-        }
-        timer.tolerance = 0.02
-        dragObstacleTimer = timer
-    }
-
-    /// Reconciles overlay windows per CGDirectDisplayID so accumulated snowdrifts are preserved
-    /// whenever screen parameters update without disconnecting that display.
     private func setupOverlays() {
         let screens = NSScreen.screens
         var activeDisplayIDs: Set<CGDirectDisplayID> = []
@@ -560,8 +545,8 @@ final class SnowOverlayManager: ObservableObject {
 
     private func resolvedWindowLevel() -> NSWindow.Level {
         if settings.overlayAboveWindows {
-            // Sit above normal windows, palettes, modals and Dock while staying below the Menu Bar so NSStatusItem never churns
-            return NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.mainMenuWindow)) - 1)
+            // Let the system composite the real Dock and its magnified icons over the weather.
+            return NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.dockWindow)) - 1)
         }
         return NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.desktopIconWindow)) + 1)
     }
@@ -643,13 +628,21 @@ final class SnowOverlayManager: ObservableObject {
 
         let needsAccumulationScan = settings.accumulationEnabled
             && settings.weatherMode.supportsAccumulation
-            && (settings.desktopFoldersEnabled || settings.windowTopsEnabled)
         let needsReadingFocusScan = settings.readingFocusEnabled
         let includeFolders = needsAccumulationScan && settings.desktopFoldersEnabled
         let includeWindows = (needsAccumulationScan && settings.windowTopsEnabled) || needsReadingFocusScan
         let primaryHeight = NSScreen.screens.first?.frame.height ?? 900
         let ownPID = ProcessInfo.processInfo.processIdentifier
+        if needsAccumulationScan && (dockApp == nil || dockApp?.isTerminated == true) {
+            dockApp = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.dock").first
+        }
+        let dockPID = needsAccumulationScan ? dockApp?.processIdentifier : nil
+        let now = ProcessInfo.processInfo.systemUptime
+        let refreshDock = dockPID != nil && now - lastDockCheck >= 2
+        if refreshDock { lastDockCheck = now }
+        let previousDock = cachedAXDockPanel
         let shouldRefreshFinderIcons = includeFolders && Date().timeIntervalSince(lastFinderScanDate) >= 8.0
+        if shouldRefreshFinderIcons { lastFinderScanDate = Date() }
         let existingFinderIcons = cachedFinderIcons
 
         let scanTargets: [(displayID: CGDirectDisplayID, snapshot: ScreenDisplaySnapshot)] = overlaysByDisplay.values.map { overlay in
@@ -667,8 +660,21 @@ final class SnowOverlayManager: ObservableObject {
 
         isScanInFlight = true
         scanQueue.async { [weak self] in
-            let visibleWindows = DesktopObstacleScanner.scanVisibleWindowsSnapshot(ownProcessID: ownPID)
-            let folderRects: [CGRect] = shouldRefreshFinderIcons
+            let snapshot = DesktopObstacleScanner.scanWindows(ownProcessID: ownPID, dockPID: dockPID)
+            let visibleWindows = snapshot.windows
+            var panels = snapshot.dockPanels
+            let displays = scanTargets.map(\.snapshot)
+            let hasShelf = panels.contains { frame in displays.contains { DockPanel.obstacle(for: frame, on: $0) != nil } }
+            let axPanel: CGRect?
+            if hasShelf || dockPID == nil {
+                axPanel = nil
+            } else if refreshDock, let dockPID {
+                axPanel = DesktopObstacleScanner.visibleAXDockPanel(pid: dockPID, displays: displays)
+            } else {
+                axPanel = previousDock
+            }
+            if let axPanel { panels.append(axPanel) }
+            let folderRects: [DesktopIcon] = shouldRefreshFinderIcons
                 ? DesktopObstacleScanner.scanFinderDesktopIcons()
                 : existingFinderIcons
 
@@ -686,14 +692,16 @@ final class SnowOverlayManager: ObservableObject {
                     continue
                 }
 
-                if includeFolders || includeWindows {
+                let dock = panels.lazy.compactMap { DockPanel.obstacle(for: $0, on: target.snapshot) }.first
+                if includeFolders || includeWindows || dock != nil {
                     let rects = DesktopObstacleScanner.scanObstacles(
                         for: target.snapshot,
                         includeDesktopFolders: includeFolders,
                         includeWindowTops: includeWindows,
                         ownProcessID: ownPID,
                         cachedFolderRects: folderRects,
-                        cachedWindows: visibleWindows
+                        cachedWindows: visibleWindows,
+                        dock: dock
                     )
                     scanned.append((target.displayID, rects))
                 } else {
@@ -704,9 +712,9 @@ final class SnowOverlayManager: ObservableObject {
             DispatchQueue.main.async {
                 guard let self else { return }
                 self.isScanInFlight = false
+                self.cachedAXDockPanel = axPanel
                 if shouldRefreshFinderIcons {
                     self.cachedFinderIcons = folderRects
-                    self.lastFinderScanDate = Date()
                 }
                 if self.scanRequestedWhileBusy {
                     self.scanRequestedWhileBusy = false
@@ -723,7 +731,8 @@ final class SnowOverlayManager: ObservableObject {
                 }
 
                 let canAccumulate = self.settings.accumulationEnabled && self.settings.weatherMode.supportsAccumulation
-                guard includeFolders == (canAccumulate && self.settings.desktopFoldersEnabled),
+                guard needsAccumulationScan == canAccumulate,
+                      includeFolders == (canAccumulate && self.settings.desktopFoldersEnabled),
                       includeWindows == ((canAccumulate && self.settings.windowTopsEnabled) || self.settings.readingFocusEnabled)
                 else { return }
 

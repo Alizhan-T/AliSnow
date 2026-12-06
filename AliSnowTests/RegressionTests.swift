@@ -71,26 +71,38 @@ final class RegressionTests: XCTestCase {
         }
     }
 
+    func testSmallFinderFoldersKeepTheirCapsAcrossEnumerationOrder() {
+        let display = ScreenDisplaySnapshot(screenFrame: CGRect(x: 0, y: 0, width: 800, height: 600), primaryScreenHeight: 600, backingScale: 2)
+        let frame = CGRect(x: 40, y: 24, width: 16, height: 16)
+        let folder = DesktopIcon(frame: frame, identity: "file:///Desktop/Foo", isImage: true)
+        let moved = DesktopIcon(frame: frame.offsetBy(dx: 50, dy: 5), identity: "file:///Desktop/Foo", isImage: true)
+        let other = DesktopIcon(frame: frame.offsetBy(dx: 100, dy: 0), identity: "file:///Desktop/Bar", isImage: true)
+        func scan(_ icons: [DesktopIcon]) -> [TrackedObstacle] {
+            DesktopObstacleScanner.scanObstacles(for: display, includeDesktopFolders: true, includeWindowTops: false,
+                                                  ownProcessID: 0, cachedFolderRects: icons, cachedWindows: [])
+        }
+        XCTAssertEqual(scan([folder, other]).map(\.id), [folder.id, other.id])
+        XCTAssertEqual(scan([other, moved]).map(\.id), [other.id, folder.id])
+        XCTAssertEqual(scan([folder]).first?.rect.bounds.x, 80)
+    }
+
+    private func shaderLibrary(on device: MTLDevice) throws -> MTLLibrary {
+        if let library = device.makeDefaultLibrary() { return library }
+        let url = try XCTUnwrap(Bundle.main.url(forResource: "SnowShaders", withExtension: "metal"))
+        return try device.makeLibrary(source: String(contentsOf: url, encoding: .utf8), options: nil)
+    }
+
     func testWindowCollisionFlagInCompiledKernel() throws {
         guard let device = MTLCreateSystemDefaultDevice() else { throw XCTSkip("Metal device unavailable") }
-        let library: MTLLibrary
-        if let defaultLibrary = device.makeDefaultLibrary() {
-            library = defaultLibrary
-        } else if let url = Bundle.main.url(forResource: "SnowShaders", withExtension: "metal") {
-            let source = try String(contentsOf: url, encoding: .utf8)
-            library = try device.makeLibrary(source: source, options: nil)
-        } else {
-            XCTFail("Neither default.metallib nor SnowShaders.metal is available in the app bundle")
-            return
-        }
+        let library = try shaderLibrary(on: device)
         let function = try XCTUnwrap(library.makeFunction(name: "updateWeather"))
         let pipeline = try device.makeComputePipelineState(function: function)
         let queue = try XCTUnwrap(device.makeCommandQueue())
-        let obstacle = ObstacleRect(bounds: SIMD4<Float>(0, 100, 800, 300), kind: 0)
         let particle = WeatherParticle(position: SIMD2<Float>(350, 99), velocity: SIMD2<Float>(0, 100),
                                        size: 3, depth: 1, phase: 0, alpha: 1, rotation: 0, spinSpeed: 0,
                                        colorVariant: 0, splashTimer: 0)
-        for enabled: UInt32 in [0, 1] {
+        let cases: [(kind: Float, enabled: UInt32, lands: Bool)] = [(0, 0, false), (0, 1, true), (1, 0, true)]
+        for (kind, enabled, lands) in cases {
             var uniforms = WeatherUniforms(
                 viewportSize: .init(800, 600), mousePosition: .zero, prevMousePosition: .zero, mouseVelocity: .zero,
                 deltaTime: 1.0 / 60, time: 1, windStrength: 0, cursorRadius: 0, cursorEnabled: 0, backingScale: 1,
@@ -103,7 +115,7 @@ final class RegressionTests: XCTestCase {
             let smooth = try XCTUnwrap(device.makeBuffer(length: 4, options: .storageModeShared))
             let commands = try XCTUnwrap(queue.makeCommandBuffer())
             let encoder = try XCTUnwrap(commands.makeComputeCommandEncoder())
-            var bounds = obstacle
+            var bounds = ObstacleRect(bounds: SIMD4<Float>(0, 100, 800, 300), kind: kind)
             encoder.setComputePipelineState(pipeline)
             encoder.setBuffer(particles, offset: 0, index: 0)
             encoder.setBytes(&uniforms, length: MemoryLayout<WeatherUniforms>.stride, index: 1)
@@ -117,7 +129,55 @@ final class RegressionTests: XCTestCase {
             commands.commit()
             commands.waitUntilCompleted()
             XCTAssertNil(commands.error)
-            XCTAssertEqual(cap.contents().load(as: UInt32.self) > 0, enabled == 1)
+            XCTAssertEqual(cap.contents().load(as: UInt32.self) > 0, lands)
+        }
+    }
+
+    func testLocalSnowStrokeClearsOnlyNearbyFloorAndCapBins() throws {
+        guard let device = MTLCreateSystemDefaultDevice() else { throw XCTSkip("Metal device unavailable") }
+        let library = try shaderLibrary(on: device)
+        let pipeline = try device.makeComputePipelineState(function: XCTUnwrap(library.makeFunction(name: "smoothAccumulation")))
+        let queue = try XCTUnwrap(device.makeCommandQueue())
+        let bins = 64, stride = 128
+        for scale: Float in [1, 2] {
+            var uniforms = WeatherUniforms(
+                viewportSize: SIMD2<Float>(640, 600) * scale, mousePosition: SIMD2<Float>(360, 554) * scale,
+                prevMousePosition: SIMD2<Float>(200, 554) * scale, mouseVelocity: .zero, deltaTime: 1.0 / 30,
+                time: 1, windStrength: 0, cursorRadius: 18 * scale, cursorEnabled: 1, backingScale: scale,
+                lightningFlash: 0, accumulationEnabled: 1, eyeComfort: 0, readingFocusStrength: 0, motionScale: 1,
+                contrastSoftness: 0, santaActive: 0, santaCenterX: 0, santaDirection: 1, windowTopsEnabled: 1,
+                debrisCount: 0, particleCount: 0, weatherMode: 0, obstacleCount: 2, heightmapBins: UInt32(bins),
+                capStride: UInt32(stride), capWorkWidth: UInt32(bins))
+            let obstacles = [Float(150), 554].map { y in
+                ObstacleRect(bounds: SIMD4<Float>(0, y, 640, 40) * scale, kind: 1, capBins: UInt32(bins))
+            }
+            let encoderBuffers = try [bins, bins, 2 * stride, 2 * stride].enumerated().map { index, count in
+                let bits = index.isMultiple(of: 2) ? UInt32(100_000) : Float(1).bitPattern
+                return try XCTUnwrap(device.makeBuffer(bytes: Array(repeating: bits, count: count), length: count * 4, options: .storageModeShared))
+            }
+            let geometry = try XCTUnwrap(device.makeBuffer(bytes: obstacles, length: obstacles.count * MemoryLayout<ObstacleRect>.stride, options: .storageModeShared))
+            let commands = try XCTUnwrap(queue.makeCommandBuffer())
+            let encoder = try XCTUnwrap(commands.makeComputeCommandEncoder())
+            encoder.setComputePipelineState(pipeline)
+            for (index, buffer) in encoderBuffers.enumerated() { encoder.setBuffer(buffer, offset: 0, index: index) }
+            encoder.setBuffer(geometry, offset: 0, index: 4)
+            encoder.setBytes(&uniforms, length: MemoryLayout<WeatherUniforms>.stride, index: 5)
+            encoder.dispatchThreads(.init(width: 2 * bins, height: 1, depth: 1), threadsPerThreadgroup: .init(width: 32, height: 1, depth: 1))
+            encoder.endEncoding()
+            commands.commit()
+            commands.waitUntilCompleted()
+            XCTAssertNil(commands.error)
+            let floor = encoderBuffers[0].contents().assumingMemoryBound(to: UInt32.self)
+            let caps = encoderBuffers[2].contents().assumingMemoryBound(to: UInt32.self)
+            for x in [20, 28, 35] {
+                XCTAssertLessThan(floor[x], 500)
+                XCTAssertEqual(caps[stride + x], 0)
+                XCTAssertGreaterThan(caps[x], 98_000)
+            }
+            for x in [10, 40, 54] {
+                XCTAssertGreaterThan(floor[x], 98_000)
+                XCTAssertGreaterThan(caps[stride + x], 98_000)
+            }
         }
     }
 }

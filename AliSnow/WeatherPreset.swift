@@ -146,6 +146,8 @@ enum WeatherMode: String, CaseIterable, Identifiable, Codable {
 
 @MainActor
 final class AppSettings: ObservableObject {
+    static let defaultTargetFPS = 30
+
     private enum Keys {
         static let weatherMode = "AliSnow.weatherMode"
         static let isActive = "AliSnow.isActive"
@@ -230,7 +232,7 @@ final class AppSettings: ObservableObject {
         self.accumulationEnabled = defaults.object(forKey: Keys.accumulationEnabled) as? Bool ?? true
         self.desktopFoldersEnabled = defaults.object(forKey: Keys.desktopFoldersEnabled) as? Bool ?? true
         self.windowTopsEnabled = defaults.object(forKey: Keys.windowTopsEnabled) as? Bool ?? true
-        self.targetFPS = defaults.object(forKey: Keys.targetFPS) as? Int ?? 60
+        self.targetFPS = defaults.object(forKey: Keys.targetFPS) as? Int ?? Self.defaultTargetFPS
         self.autoThrottleLowPower = defaults.object(forKey: Keys.autoThrottleLowPower) as? Bool ?? true
         self.overlayAboveWindows = defaults.object(forKey: Keys.overlayAboveWindows) as? Bool ?? true
         self.comfortModeEnabled = defaults.object(forKey: Keys.comfortModeEnabled) as? Bool ?? true
@@ -274,7 +276,7 @@ final class AppSettings: ObservableObject {
         accumulationEnabled = true
         desktopFoldersEnabled = true
         windowTopsEnabled = true
-        targetFPS = 60
+        targetFPS = Self.defaultTargetFPS
         autoThrottleLowPower = true
         overlayAboveWindows = true
         comfortModeEnabled = true
