@@ -130,6 +130,8 @@ Measured on **MacBook Air (Apple M2, 8 GB, macOS 27.2.1, Built-in Liquid Retina 
 
 ## Settings and updates in the development version
 
+Snow and Blizzard use an 18-point cursor brush. Move the pointer through a drift or along a window or desktop folder to clear only the touched section. New installations start at 30 FPS. An explicitly saved frame rate is kept, and you can change it under **Settings → Performance**.
+
 AliSnow remembers the last intensity and wind for each weather mode. In Settings, use **Reset This Weather Preset** to restore its defaults. Choose **Check for Updates** to compare your installed version to the newest stable GitHub release. The menu and settings are available in English and Russian.
 
 ## Build from Source & Tests

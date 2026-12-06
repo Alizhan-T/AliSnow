@@ -55,6 +55,8 @@ struct WeatherUniforms {
     var weatherMode: UInt32
     var obstacleCount: UInt32
     var heightmapBins: UInt32
+    var capStride: UInt32 = 1
+    var capWorkWidth: UInt32 = 1
 }
 
 enum ShaderLoadSource: String, Sendable {
@@ -95,6 +97,7 @@ enum RendererInitError: LocalizedError, Sendable {
 final class SnowRenderer: NSObject, MTKViewDelegate {
     private static let heightmapBinCount = 256
     private static let maxObstacles = DesktopObstacleScanner.maxObstacles
+    private static let maxCapBins = 128
     private static let maxDebrisCount = 1536
     /// Cache compiled shader library per GPU device so multi-display setups never recompile source redundantly.
     private static var cachedLibraryByDeviceID: [UInt64: (library: MTLLibrary, source: ShaderLoadSource)] = [:]
@@ -140,11 +143,8 @@ final class SnowRenderer: NSObject, MTKViewDelegate {
 
     private var obstacleInterpolator = ObstacleInterpolator(maxCount: SnowRenderer.maxObstacles)
     private var activeSlotIDs: [UInt64] = []
-    private var scratchPrevIDs: [UInt64] = []
-    private var scratchPrevRects: [ObstacleRect] = []
-    private var scratchPrevRawCaps: [UInt32] = []
-    private var scratchPrevSmoothCaps: [Float] = []
     private var obstacleCount: Int = 0
+    private var widestCap = 1
     private var santaState = SantaPlowState()
     private var lightningFlash: Float = 0
     private var nextLightningTime: Float = 5.0
@@ -200,7 +200,9 @@ final class SnowRenderer: NSObject, MTKViewDelegate {
     }
     var windowTopsEnabled = true
     var windStrength: Float = 0.25
-    var cursorRadiusPoints: Float = 135.0
+    private var isSnowMode: Bool { weatherMode == .snow || weatherMode == .blizzard }
+    private var capStride: Int { isSnowMode ? Self.maxCapBins : 1 }
+    private var cursorRadiusPoints: Float { isSnowMode ? 18 : 135 }
     var eyeComfort: Float = 0.35
     var readingFocusStrength: Float = 1.0
     var motionScale: Float = 1.0
@@ -416,11 +418,11 @@ final class SnowRenderer: NSObject, MTKViewDelegate {
                 options: .storageModeShared
               ),
               let capsRawBuf = device.makeBuffer(
-                length: MemoryLayout<UInt32>.stride * Self.maxObstacles,
+                length: MemoryLayout<UInt32>.stride * Self.maxObstacles * Self.maxCapBins,
                 options: .storageModeShared
               ),
               let capsSmoothBuf = device.makeBuffer(
-                length: MemoryLayout<Float>.stride * Self.maxObstacles,
+                length: MemoryLayout<Float>.stride * Self.maxObstacles * Self.maxCapBins,
                 options: .storageModeShared
               )
         else {
@@ -440,13 +442,9 @@ final class SnowRenderer: NSObject, MTKViewDelegate {
         super.init()
 
         activeSlotIDs.reserveCapacity(Self.maxObstacles)
-        scratchPrevIDs.reserveCapacity(Self.maxObstacles)
-        scratchPrevRects.reserveCapacity(Self.maxObstacles)
-        scratchPrevRawCaps.reserveCapacity(Self.maxObstacles)
-        scratchPrevSmoothCaps.reserveCapacity(Self.maxObstacles)
 
         clearAccumulation()
-        mtkView.preferredFramesPerSecond = 60
+        mtkView.preferredFramesPerSecond = AppSettings.defaultTargetFPS
         mtkView.delegate = self
     }
 
@@ -495,44 +493,35 @@ final class SnowRenderer: NSObject, MTKViewDelegate {
         }
 
         finishSharedBufferWork()
-        let rawCaps = obstacleCapsBuffer.contents().bindMemory(to: UInt32.self, capacity: Self.maxObstacles)
-        let smoothCaps = smoothedCapsBuffer.contents().bindMemory(to: Float.self, capacity: Self.maxObstacles)
-
+        let rects = obstacleBuffer.contents().assumingMemoryBound(to: ObstacleRect.self)
+        let raw = obstacleCapsBuffer.contents().assumingMemoryBound(to: UInt32.self)
+        let smooth = smoothedCapsBuffer.contents().assumingMemoryBound(to: Float.self)
         for event in events {
+            let id: UInt64
+            let bounds: SIMD4<Float>
+            let impulse: SIMD2<Float>
+            let fraction: Float
             switch event {
-            case .disappeared(let id, let bounds):
-                guard let slotIdx = activeSlotIDs.firstIndex(of: id), slotIdx < obstacleCount else { continue }
-                if !windowTopsEnabled && obstacleBuffer.contents().assumingMemoryBound(to: ObstacleRect.self)[slotIdx].kind < 0.5 { continue }
-                let cap = max(smoothCaps[slotIdx], Float(rawCaps[slotIdx]) / 100_000.0)
-                if cap > 0.035 {
-                    spawnWindowAvalanche(
-                        bounds: bounds,
-                        fullness: cap,
-                        velocityImpulse: SIMD2<Float>(0, 28.0 * scale),
-                        scale: scale,
-                        canRedeposit: true
-                    )
-                    rawCaps[slotIdx] = 0
-                    smoothCaps[slotIdx] = 0
-                }
-            case .movedRapidly(let id, let bounds, let velocityHint):
-                guard let slotIdx = activeSlotIDs.firstIndex(of: id), slotIdx < obstacleCount else { continue }
-                if !windowTopsEnabled && obstacleBuffer.contents().assumingMemoryBound(to: ObstacleRect.self)[slotIdx].kind < 0.5 { continue }
-                let cap = max(smoothCaps[slotIdx], Float(rawCaps[slotIdx]) / 100_000.0)
-                if cap > 0.08 {
-                    let shakeRatio: Float = 0.40
-                    let clampedImpulseX = max(-240.0 * scale, min(240.0 * scale, velocityHint.x * 2.5))
-                    spawnWindowAvalanche(
-                        bounds: bounds,
-                        fullness: cap * shakeRatio,
-                        velocityImpulse: SIMD2<Float>(clampedImpulseX, 15.0 * scale),
-                        scale: scale,
-                        canRedeposit: true
-                    )
-                    let remaining = cap * (1.0 - shakeRatio)
-                    rawCaps[slotIdx] = UInt32(remaining * 100_000.0)
-                    smoothCaps[slotIdx] = remaining
-                }
+            case .disappeared(let key, let rect):
+                (id, bounds, impulse, fraction) = (key, rect, SIMD2<Float>(0, 28 * scale), 1)
+            case .movedRapidly(let key, let rect, let velocity):
+                let vx = max(-240 * scale, min(240 * scale, velocity.x * 2.5))
+                (id, bounds, impulse, fraction) = (key, rect, SIMD2<Float>(vx, 15 * scale), 0.4)
+            }
+            guard let slot = activeSlotIDs.firstIndex(of: id), windowTopsEnabled || rects[slot].kind >= 0.5 else { continue }
+            let bins = min(Int(rects[slot].capBins), capStride)
+            let start = slot * capStride
+            var total: Float = 0
+            for index in start ..< start + bins {
+                let depth = min(1, max(smooth[index], Float(raw[index]) / 100_000))
+                total += depth
+                let remaining = depth * (1 - fraction)
+                raw[index] = UInt32(remaining * 100_000)
+                smooth[index] = remaining
+            }
+            let released = total / Float(bins) * fraction
+            if released > 0.032 {
+                spawnWindowAvalanche(bounds: bounds, fullness: released, velocityImpulse: impulse, scale: scale, canRedeposit: true)
             }
         }
     }
@@ -609,73 +598,48 @@ final class SnowRenderer: NSObject, MTKViewDelegate {
         let speedNorm = min(max(speed / (650.0 * scale), stepDist / (30.0 * scale)), 1.0)
         let samples = max(1, min(6, Int(ceil(stepDist / (24.0 * scale)))))
 
-        // 1. Sample along cursor swipe segment through bottom snowdrift
-        if min(prevMouse.y, mousePos.y) > viewportSize.y - 160.0 * scale || max(prevMouse.y, mousePos.y) > viewportSize.y - 160.0 * scale {
-            if viewportSize.x > 1 {
-                let smoothPtr = smoothedBottomBuffer.contents().bindMemory(to: Float.self, capacity: Self.heightmapBinCount)
-                let maxDriftPx: Float = (weatherMode == .snow || weatherMode == .blizzard) ? 54.0 * scale : 24.0 * scale
-                for stepIdx in 0..<samples {
-                    let frac = Float(stepIdx + 1) / Float(samples)
-                    let pt = simd_mix(prevMouse, mousePos, SIMD2<Float>(repeating: frac))
-                    let normX = max(0, min(0.9999, pt.x / viewportSize.x))
-                    let bin = min(Int(normX * Float(Self.heightmapBinCount)), Self.heightmapBinCount - 1)
-                    let driftH = smoothPtr[bin]
-                    if driftH > 0.02 {
-                        let surfaceY = viewportSize.y - driftH * maxDriftPx
-                        let spawnCount = max(2, Int(Float(3 + Int(speedNorm * 6)) * min(1.0, driftH * 2.5)))
-                        for _ in 0..<spawnCount {
-                            let x = pt.x + Float.random(in: -22...22) * scale
-                            let y = min(viewportSize.y - 2.0 * scale, surfaceY + Float.random(in: -8...12) * scale)
-                            let vx = mouseVel.x * Float.random(in: 0.35...0.75) + Float.random(in: -140...140) * scale
-                            let vy = -Float.random(in: 140...360) * scale * (0.55 + 0.65 * speedNorm)
-                            spawnDebris(
-                                position: SIMD2<Float>(x, y),
-                                velocity: SIMD2<Float>(vx, vy),
-                                sizePoints: Float.random(in: 2.0...5.2),
-                                life: Float.random(in: 0.6...1.35),
-                                canRedeposit: false
-                            )
-                        }
-                    }
+        let radius = cursorRadiusPoints * scale
+        let maxDrift: Float = (isSnowMode ? 64 : 24) * scale
+        let floorRadius = isSnowMode ? radius : radius * 0.75
+        let bottom = smoothedBottomBuffer.contents().assumingMemoryBound(to: Float.self)
+        let caps = smoothedCapsBuffer.contents().assumingMemoryBound(to: Float.self)
+        let rects = obstacleBuffer.contents().assumingMemoryBound(to: ObstacleRect.self)
+        for sample in 1...samples {
+            let t = Float(sample) / Float(samples)
+            let point = prevMouse + (mousePos - prevMouse) * t
+            guard point.x >= 0, point.x < viewportSize.x, point.y >= 0, point.y <= viewportSize.y else { continue }
+            if point.y >= viewportSize.y - maxDrift - floorRadius {
+                let bin = min(Int(point.x / viewportSize.x * Float(Self.heightmapBinCount)), Self.heightmapBinCount - 1)
+                let depth = bottom[bin]
+                let top = viewportSize.y - depth * maxDrift
+                if depth > 0.025 && point.y >= top - floorRadius {
+                    spawnBrushPowder(at: SIMD2<Float>(point.x, top), velocity: mouseVel.x, speed: speedNorm, scale: scale)
+                }
+            }
+            for slot in 0..<obstacleCount {
+                let rect = rects[slot]
+                guard windowTopsEnabled || rect.kind >= 0.5 else { continue }
+                let b = rect.bounds
+                let x = max(b.x, min(b.x + b.z, point.x))
+                let hitRadius = isSnowMode ? radius : radius * 0.62
+                guard abs(point.x - x) <= hitRadius, abs(point.y - b.y) <= hitRadius + 17 * scale else { continue }
+                let bins = min(Int(rect.capBins), capStride)
+                let bin = min(Int((x - b.x) / max(1, b.z) * Float(bins)), bins - 1)
+                let depth = caps[slot * capStride + bin]
+                let y = max(b.y - depth * 16 * scale, min(b.y, point.y))
+                let contact = SIMD2<Float>(x, y)
+                if depth > 0.03 && simd_distance_squared(point, contact) <= hitRadius * hitRadius {
+                    spawnBrushPowder(at: contact, velocity: mouseVel.x, speed: speedNorm, scale: scale)
                 }
             }
         }
+    }
 
-        // 2. Check window / Finder folder snow caps swept by the cursor segment
-        if obstacleCount > 0 {
-            let obsPtr = obstacleBuffer.contents().bindMemory(to: ObstacleRect.self, capacity: Self.maxObstacles)
-            let smoothCaps = smoothedCapsBuffer.contents().bindMemory(to: Float.self, capacity: Self.maxObstacles)
-            let hitRadius = cursorRadiusPoints * 0.62 * scale
-            for i in 0..<obstacleCount {
-                if !windowTopsEnabled && obsPtr[i].kind < 0.5 { continue }
-                let cap = smoothCaps[i]
-                guard cap > 0.03 else { continue }
-                let b = obsPtr[i].bounds
-                let capCenter = SIMD2<Float>(b.x + b.z * 0.5, b.y)
-                let ab = mousePos - prevMouse
-                let abLenSq = simd_dot(ab, ab)
-                let t = abLenSq > 0.0001 ? max(0, min(1, simd_dot(capCenter - prevMouse, ab) / abLenSq)) : 1.0
-                let closest = prevMouse + ab * t
-                let dx = max(abs(closest.x - capCenter.x) - b.z * 0.5, 0)
-                let dy = abs(closest.y - b.y)
-                if sqrt(dx * dx + dy * dy) < hitRadius {
-                    let spawnCount = max(4, Int(5 + speedNorm * 12))
-                    let clampedX = max(b.x, min(b.x + b.z, closest.x))
-                    for _ in 0..<spawnCount {
-                        let x = clampedX + Float.random(in: -32...32) * scale
-                        let y = b.y - Float.random(in: 0...(12.0 * scale * cap))
-                        let vx = mouseVel.x * Float.random(in: 0.35...0.75) + Float.random(in: -130...130) * scale
-                        let vy = -Float.random(in: 95...260) * scale
-                        spawnDebris(
-                            position: SIMD2<Float>(x, y),
-                            velocity: SIMD2<Float>(vx, vy),
-                            sizePoints: Float.random(in: 2.0...4.8),
-                            life: Float.random(in: 0.65...1.45),
-                            canRedeposit: false
-                        )
-                    }
-                }
-            }
+    private func spawnBrushPowder(at contact: SIMD2<Float>, velocity: Float, speed: Float, scale: Float) {
+        for _ in 0..<(2 + Int(speed * 3)) {
+            spawnDebris(position: contact + SIMD2<Float>(Float.random(in: -4...4) * scale, 0),
+                        velocity: SIMD2<Float>(velocity * 0.4 + Float.random(in: -60...60) * scale, -Float.random(in: 85...210) * scale),
+                        sizePoints: Float.random(in: 1.5...3.8), life: Float.random(in: 0.45...0.85), canRedeposit: false)
         }
     }
 
@@ -734,55 +698,41 @@ final class SnowRenderer: NSObject, MTKViewDelegate {
         let entries = obstacleInterpolator.entries
         let count = min(entries.count, Self.maxObstacles)
         let dst = obstacleBuffer.contents().bindMemory(to: ObstacleRect.self, capacity: Self.maxObstacles)
-        let rawCaps = obstacleCapsBuffer.contents().bindMemory(to: UInt32.self, capacity: Self.maxObstacles)
-        let smoothCaps = smoothedCapsBuffer.contents().bindMemory(to: Float.self, capacity: Self.maxObstacles)
-
-        // Preserve existing snow cap height matched cleanly by stable obstacle ID first, then proximity fallback,
-        // reusing pre-allocated scratch buffers so draw() makes zero heap allocations.
-        scratchPrevIDs.removeAll(keepingCapacity: true)
-        scratchPrevIDs.append(contentsOf: activeSlotIDs)
-        scratchPrevRects.removeAll(keepingCapacity: true)
-        scratchPrevRawCaps.removeAll(keepingCapacity: true)
-        scratchPrevSmoothCaps.removeAll(keepingCapacity: true)
-        for i in 0..<obstacleCount {
-            scratchPrevRects.append(dst[i])
-            scratchPrevRawCaps.append(rawCaps[i])
-            scratchPrevSmoothCaps.append(smoothCaps[i])
-        }
-
-        activeSlotIDs.removeAll(keepingCapacity: true)
+        let scale = max(Float(cachedBackingScale), 1)
+        widestCap = 1
+        // The interpolator retains surviving IDs in order and appends new IDs.
+        // Compaction only moves rows to lower slots, so unread rows remain intact.
         for i in 0..<count {
             let entry = entries[i]
-            let newRect = entry.current
-            let newID = entry.id
-            dst[i] = newRect
-            activeSlotIDs.append(newID)
-            var matchedRaw: UInt32 = 0
-            var matchedSmooth: Float = 0
-
-            if let prevIdx = scratchPrevIDs.firstIndex(of: newID), prevIdx < scratchPrevRawCaps.count {
-                matchedRaw = scratchPrevRawCaps[prevIdx]
-                matchedSmooth = scratchPrevSmoothCaps[prevIdx]
+            var rect = entry.current
+            if i < activeSlotIDs.count && activeSlotIDs[i] == entry.id {
+                rect.capBins = dst[i].capBins
             } else {
-                for j in 0..<scratchPrevRects.count {
-                    let delta = simd_abs(scratchPrevRects[j].bounds - newRect.bounds)
-                    if delta.x < 24 && delta.y < 24 && delta.z < 28 {
-                        matchedRaw = scratchPrevRawCaps[j]
-                        matchedSmooth = scratchPrevSmoothCaps[j]
-                        break
+                let oldSlot = activeSlotIDs[i...].firstIndex(of: entry.id)
+                let bytes = capStride * MemoryLayout<Float>.stride
+                for buffer in [obstacleCapsBuffer, smoothedCapsBuffer] {
+                    let target = buffer.contents().advanced(by: i * bytes)
+                    if let oldSlot {
+                        memcpy(target, buffer.contents().advanced(by: oldSlot * bytes), bytes)
+                    } else {
+                        memset(target, 0, bytes)
                     }
                 }
+                if let oldSlot {
+                    rect.capBins = dst[oldSlot].capBins
+                } else {
+                    rect.capBins = UInt32(max(1, min(Self.maxCapBins, Int(ceil(rect.bounds.z / (10 * scale))))))
+                }
+                if i < activeSlotIDs.count {
+                    activeSlotIDs[i] = entry.id
+                } else {
+                    activeSlotIDs.append(entry.id)
+                }
             }
-            rawCaps[i] = matchedRaw
-            smoothCaps[i] = matchedSmooth
+            widestCap = max(widestCap, Int(rect.capBins))
+            dst[i] = rect
         }
-
-        if count < Self.maxObstacles {
-            for i in count..<Self.maxObstacles {
-                rawCaps[i] = 0
-                smoothCaps[i] = 0
-            }
-        }
+        if activeSlotIDs.count > count { activeSlotIDs.removeLast(activeSlotIDs.count - count) }
         obstacleCount = count
     }
 
@@ -807,12 +757,16 @@ final class SnowRenderer: NSObject, MTKViewDelegate {
                 }
             }
             let obsPtr = obstacleBuffer.contents().bindMemory(to: ObstacleRect.self, capacity: Self.maxObstacles)
-            let smoothCaps = smoothedCapsBuffer.contents().bindMemory(to: Float.self, capacity: Self.maxObstacles)
-            for i in 0..<obstacleCount where smoothCaps[i] > 0.04 {
+            let smoothCaps = smoothedCapsBuffer.contents().assumingMemoryBound(to: Float.self)
+            for i in 0..<obstacleCount {
                 if !windowTopsEnabled && obsPtr[i].kind < 0.5 { continue }
+                let bins = min(Int(obsPtr[i].capBins), capStride)
+                let row = UnsafeBufferPointer(start: smoothCaps.advanced(by: i * capStride), count: bins)
+                let mean = row.reduce(0, +) / Float(bins)
+                guard mean > 0.04 else { continue }
                 spawnWindowAvalanche(
                     bounds: obsPtr[i].bounds,
-                    fullness: smoothCaps[i],
+                    fullness: mean,
                     velocityImpulse: SIMD2<Float>(160.0 * scale, -120.0 * scale),
                     scale: scale,
                     canRedeposit: false
@@ -949,8 +903,7 @@ final class SnowRenderer: NSObject, MTKViewDelegate {
         let scale = Float(backingScaleCG)
         let mousePos: SIMD2<Float>
         let prevMouse: SIMD2<Float>
-        if cursorInteractionEnabled {
-            let current = currentMousePositionInPixels(in: view, scale: scale)
+        if cursorInteractionEnabled, let current = currentMousePositionInPixels(in: view, scale: scale) {
             mousePos = current
             prevMouse = lastMousePosition ?? current
 
@@ -972,6 +925,7 @@ final class SnowRenderer: NSObject, MTKViewDelegate {
         } else {
             mousePos = SIMD2<Float>(-10000, -10000)
             prevMouse = mousePos
+            lastMousePosition = nil
             smoothedMouseVelocity = .zero
         }
 
@@ -1016,6 +970,7 @@ final class SnowRenderer: NSObject, MTKViewDelegate {
             lightningFlash = 0
         }
 
+        let capWorkWidth = min(widestCap, capStride)
         var uniforms = WeatherUniforms(
             viewportSize: viewportSize,
             mousePosition: mousePos,
@@ -1025,7 +980,7 @@ final class SnowRenderer: NSObject, MTKViewDelegate {
             time: elapsedTime,
             windStrength: windStrength,
             cursorRadius: cursorRadiusPoints * scale,
-            cursorEnabled: cursorInteractionEnabled ? 1.0 : 0.0,
+            cursorEnabled: lastMousePosition != nil ? 1.0 : 0.0,
             backingScale: scale,
             lightningFlash: lightningFlash,
             accumulationEnabled: accumulationEnabled ? 1.0 : 0.0,
@@ -1041,7 +996,9 @@ final class SnowRenderer: NSObject, MTKViewDelegate {
             particleCount: UInt32(activeParticleCount),
             weatherMode: weatherMode.shaderIndex,
             obstacleCount: UInt32(obstacleCount),
-            heightmapBins: UInt32(Self.heightmapBinCount)
+            heightmapBins: UInt32(Self.heightmapBinCount),
+            capStride: UInt32(capStride),
+            capWorkWidth: UInt32(capWorkWidth)
         )
 
         // 1. GPU Compute: Particle Physics + Debris Physics + Accumulation Smoothing
@@ -1085,7 +1042,7 @@ final class SnowRenderer: NSObject, MTKViewDelegate {
                 computeEncoder.setBuffer(obstacleBuffer, offset: 0, index: 4)
                 computeEncoder.setBytes(&uniforms, length: MemoryLayout<WeatherUniforms>.stride, index: 5)
 
-                let smoothCount = max(Self.heightmapBinCount, max(obstacleCount, 1))
+                let smoothCount = max(Self.heightmapBinCount, obstacleCount * capWorkWidth)
                 let smoothGroup = min(smoothPipeline.maxTotalThreadsPerThreadgroup, 64)
                 computeEncoder.dispatchThreads(
                     MTLSize(width: smoothCount, height: 1, depth: 1),
@@ -1117,9 +1074,9 @@ final class SnowRenderer: NSObject, MTKViewDelegate {
                     renderEncoder.setVertexBytes(&uniforms, length: MemoryLayout<WeatherUniforms>.stride, index: 2)
                     renderEncoder.setFragmentBytes(&uniforms, length: MemoryLayout<WeatherUniforms>.stride, index: 0)
                     renderEncoder.drawPrimitives(
-                        type: .triangle,
+                        type: .triangleStrip,
                         vertexStart: 0,
-                        vertexCount: 6,
+                        vertexCount: (capWorkWidth + 1) * 2,
                         instanceCount: obstacleCount
                     )
                 }
@@ -1165,16 +1122,12 @@ final class SnowRenderer: NSObject, MTKViewDelegate {
         commandBuffer.commit()
     }
 
-    private func currentMousePositionInPixels(in view: MTKView, scale: Float) -> SIMD2<Float> {
-        guard let window = view.window else {
-            return SIMD2<Float>(-10000, -10000)
-        }
-        let screenPoint = NSEvent.mouseLocation
-        let windowPoint = window.convertPoint(fromScreen: screenPoint)
-        let viewPoint = view.convert(windowPoint, from: nil)
-
-        let x = Float(viewPoint.x) * scale
-        let y = Float(view.bounds.height - viewPoint.y) * scale
-        return SIMD2<Float>(x, y)
+    private func currentMousePositionInPixels(in view: MTKView, scale: Float) -> SIMD2<Float>? {
+        guard let window = view.window else { return nil }
+        let windowPoint = window.convertPoint(fromScreen: NSEvent.mouseLocation)
+        let point = view.convert(windowPoint, from: nil)
+        guard view.bounds.contains(point) else { return nil }
+        let y = view.isFlipped ? point.y - view.bounds.minY : view.bounds.maxY - point.y
+        return SIMD2<Float>(Float(point.x - view.bounds.minX) * scale, Float(y) * scale)
     }
 }

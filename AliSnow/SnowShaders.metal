@@ -29,7 +29,7 @@ struct ObstacleRect {
     float4 bounds; // x, y, width, height in pixel coords (top-left origin)
     float kind;    // 0 = window, 1 = Finder folder
     float weight;  // 0..1 smooth fade weight for Reading Focus & caps
-    float pad2;
+    uint capBins;
     float pad3;
 };
 
@@ -72,6 +72,8 @@ struct WeatherUniforms {
     uint weatherMode;
     uint obstacleCount;
     uint heightmapBins;
+    uint capStride;
+    uint capWorkWidth;
 };
 
 static inline float hash11(float p) {
@@ -116,6 +118,29 @@ static inline float sdSegment(float2 p, float2 a, float2 b) {
     float2 ba = b - a;
     float h = clamp(dot(pa, ba) / max(dot(ba, ba), 0.0001), 0.0, 1.0);
     return length(pa - ba * h);
+}
+
+// Distance from a cursor stroke to the vertical column of visible snow at x.
+static inline float snowBrush(float x, float top, float base, constant WeatherUniforms &u) {
+    float2 a = u.prevMousePosition, b = u.mousePosition;
+    float r = u.cursorRadius;
+    if (r <= 0 || x < min(a.x, b.x) - r || x > max(a.x, b.x) + r ||
+        base < min(a.y, b.y) - r || top > max(a.y, b.y) + r) return 0;
+    float2 delta = b - a;
+    if (abs(delta.x) > 0.0001) {
+        float t = (x - a.x) / delta.x;
+        float y = a.y + delta.y * t;
+        if (t >= 0 && t <= 1 && y >= top && y <= base) return 1;
+    }
+    float d = min(sdSegment(float2(x, top), a, b), sdSegment(float2(x, base), a, b));
+    d = min(d, distance(a, float2(x, clamp(a.y, top, base))));
+    d = min(d, distance(b, float2(x, clamp(b.y, top, base))));
+    return 1.0 - smoothstep(r * 0.55, r, d);
+}
+
+static inline float snowSurfaceHeight(float x, float depth, float scale) {
+    float wave = 0.032 * sin(x * 26.0) + 0.016 * cos(x * 63.0) + 0.006 * sin(x * 165.0);
+    return 82.0 * scale * depth * (0.72 + wave);
 }
 
 /// 6-fold dendritic snowflake crystal SDF (negative inside crystal arms, positive outside).
@@ -229,6 +254,17 @@ static inline void depositHeight(
     }
 }
 
+static inline void depositOnCap(device atomic_uint *caps, uint slot, ObstacleRect obstacle,
+                                float x, float amount, constant WeatherUniforms &u) {
+    uint bins = min(obstacle.capBins, u.capStride);
+    if (bins == 1) {
+        atomic_fetch_add_explicit(&caps[slot * u.capStride], uint(amount * FIXED_SCALE), memory_order_relaxed);
+    } else {
+        float t = clamp((x - obstacle.bounds.x) / obstacle.bounds.z, 0.0, 1.0);
+        depositHeight(caps + slot * u.capStride, bins, t, min(0.3, amount * float(bins) / 2.04));
+    }
+}
+
 // MARK: - Compute Kernel 1: Particle Simulation
 
 kernel void updateWeather(
@@ -320,7 +356,9 @@ kernel void updateWeather(
         float2 closest = closestPointOnSegment(p.position, u.prevMousePosition, u.mousePosition);
         float2 toP = p.position - closest;
         float distSq = dot(toP, toP);
-        float radius = (mode == MODE_RAIN || mode == MODE_STORM) ? u.cursorRadius * 0.82 : u.cursorRadius * 1.15;
+        float radius = u.cursorRadius;
+        if (mode == MODE_RAIN || mode == MODE_STORM) radius *= 0.82;
+        else if (mode != MODE_SNOW && mode != MODE_BLIZZARD) radius *= 1.15;
         float radiusSq = radius * radius;
 
         if (distSq < radiusSq && distSq > 0.0001) {
@@ -366,7 +404,7 @@ kernel void updateWeather(
                 if (prevPos.y <= topY + 4.0 * s && p.position.y >= topY - 2.0 * s && p.position.y <= topY + hitThreshold) {
                     if (p.depth > 0.42) {
                         float deposit = (mode == MODE_RAIN || mode == MODE_STORM) ? 0.014 : 0.0095;
-                        atomic_fetch_add_explicit(&obstacleCaps[i], uint(deposit * FIXED_SCALE), memory_order_relaxed);
+                        depositOnCap(obstacleCaps, i, obstacles[i], p.position.x, deposit, u);
 
                         if (mode == MODE_RAIN || mode == MODE_STORM) {
                             p.position.y = topY - 1.0 * s;
@@ -470,7 +508,11 @@ kernel void smoothAccumulation(
 
         // Instant continuous-segment cursor snow carving along bottom drift!
         // Uses [prevMousePosition, mousePosition] so even a fast swipe cuts a clean trench in 1 pass.
-        if (u.cursorEnabled > 0.5) {
+        if (u.cursorEnabled > 0.5 && (mode == MODE_SNOW || mode == MODE_BLIZZARD)) {
+            float x = (float(id) + 0.5) / float(u.heightmapBins);
+            float top = u.viewportSize.y - snowSurfaceHeight(x, smoothedBottom[id], s);
+            val *= 1.0 - snowBrush(x * u.viewportSize.x, top, u.viewportSize.y, u);
+        } else if (u.cursorEnabled > 0.5) {
             float maxDriftPx = (mode == MODE_SNOW || mode == MODE_BLIZZARD) ? 54.0 * s : 24.0 * s;
             float binX = (float(id) + 0.5) / float(u.heightmapBins) * u.viewportSize.x;
             float surfaceY = u.viewportSize.y - max(val * maxDriftPx, 10.0 * s);
@@ -518,13 +560,19 @@ kernel void smoothAccumulation(
         smoothedBottom[id] = mix(smoothedBottom[id], val, clamp(followRate * dt, 0.0, 1.0));
     }
 
-    if (id < u.obstacleCount) {
-        if (u.windowTopsEnabled == 0 && obstacles[id].kind < 0.5) {
-            atomic_store_explicit(&obstacleCaps[id], 0u, memory_order_relaxed);
-            smoothedCaps[id] = 0.0;
+    uint slot = id / u.capWorkWidth;
+    if (slot < u.obstacleCount) {
+        uint bin = id % u.capWorkWidth;
+        uint capIndex = slot * u.capStride + bin;
+        ObstacleRect obs = obstacles[slot];
+        uint bins = min(obs.capBins, u.capStride);
+        if (bin >= bins) return;
+        if (u.windowTopsEnabled == 0 && obs.kind < 0.5) {
+            atomic_store_explicit(&obstacleCaps[capIndex], 0u, memory_order_relaxed);
+            smoothedCaps[capIndex] = 0.0;
             return;
         }
-        uint raw = atomic_load_explicit(&obstacleCaps[id], memory_order_relaxed);
+        uint raw = atomic_load_explicit(&obstacleCaps[capIndex], memory_order_relaxed);
         float cap = min(float(raw) / FIXED_SCALE, 1.0);
 
         float decayRate = (mode == MODE_RAIN || mode == MODE_STORM)
@@ -532,8 +580,14 @@ kernel void smoothAccumulation(
             : ((u.accumulationEnabled > 0.5 && mode != MODE_FIREFLIES) ? 0.016 : 2.0);
         cap *= exp(-decayRate * dt);
 
-        if (u.cursorEnabled > 0.5 && cap > 0.005) {
-            float4 b = obstacles[id].bounds;
+        if (u.cursorEnabled > 0.5 && (mode == MODE_SNOW || mode == MODE_BLIZZARD)) {
+            float t = (float(bin) + 0.5) / float(bins);
+            float x = obs.bounds.x + t * obs.bounds.z;
+            float base = obs.bounds.y + 2.0 * s;
+            float height = ((obs.kind > 0.5 ? 16.0 : 14.0) * smoothedCaps[capIndex] + 3.0) * s;
+            cap *= 1.0 - snowBrush(x, base - height, base, u);
+        } else if (u.cursorEnabled > 0.5 && cap > 0.005) {
+            float4 b = obs.bounds;
             float2 midPt = closestPointOnSegment(float2(b.x + b.z * 0.5, b.y), u.prevMousePosition, u.mousePosition);
             float dx = max(abs(midPt.x - (b.x + b.z * 0.5)) - b.z * 0.5, 0.0);
             float dy = abs(midPt.y - b.y);
@@ -552,9 +606,9 @@ kernel void smoothAccumulation(
         }
 
         cap = clamp(cap, 0.0, 1.0);
-        atomic_store_explicit(&obstacleCaps[id], uint(cap * FIXED_SCALE), memory_order_relaxed);
-        float capFollow = (cap < smoothedCaps[id]) ? 30.0 : 10.0;
-        smoothedCaps[id] = mix(smoothedCaps[id], cap, clamp(capFollow * dt, 0.0, 1.0));
+        atomic_store_explicit(&obstacleCaps[capIndex], uint(cap * FIXED_SCALE), memory_order_relaxed);
+        float capFollow = (cap < smoothedCaps[capIndex]) ? 30.0 : 10.0;
+        smoothedCaps[capIndex] = mix(smoothedCaps[capIndex], cap, clamp(capFollow * dt, 0.0, 1.0));
     }
 }
 
@@ -604,7 +658,7 @@ kernel void updateDebris(
             if (d.position.x >= b.x && d.position.x <= (b.x + b.z)) {
                 float topY = b.y;
                 if (prevPos.y <= topY + 6.0 * s && d.position.y >= topY - 2.0 * s && d.position.y <= topY + 26.0 * s) {
-                    atomic_fetch_add_explicit(&obstacleCaps[i], uint(0.018 * FIXED_SCALE), memory_order_relaxed);
+                    depositOnCap(obstacleCaps, i, obstacles[i], d.position.x, 0.018, u);
                     // Small bounce/shatter on 30% of chunks, rest stick cleanly
                     if (hash11(float(id) * 5.7 + u.time * 11.3) > 0.70 && d.size > 2.4) {
                         d.position.y = topY - 2.0 * s;
@@ -913,8 +967,7 @@ fragment float4 bottomDriftFragment(
     float comfortAlpha = 1.0 - clamp(u.eyeComfort * 0.35 + u.contrastSoftness * 0.18, 0.0, 0.52);
 
     if (mode == MODE_SNOW || mode == MODE_BLIZZARD) {
-        float wave = 0.032 * sin(in.uv.x * 26.0) + 0.016 * cos(in.uv.x * 63.0) + 0.006 * sin(in.uv.x * 165.0);
-        float surface = clamp(h * 0.72 + wave * h, 0.0, 0.92);
+        float surface = snowSurfaceHeight(in.uv.x, h, 1.0) / 82.0;
         float signedDist = in.uv.y - surface;
         float mask = crispStep(0.0, signedDist);
         if (mask < 0.005) discard_fragment();
@@ -975,14 +1028,14 @@ vertex ObstacleCapOut obstacleCapVertex(
     uint vid [[vertex_id]],
     uint iid [[instance_id]]
 ) {
-    const float2 corners[6] = {
-        float2(0.0, 0.0), float2(1.0, 0.0), float2(0.0, 1.0),
-        float2(0.0, 1.0), float2(1.0, 0.0), float2(1.0, 1.0)
-    };
-
     ObstacleRect obs = obstacles[iid];
-    float capFullness = (obs.kind < 0.5 && u.windowTopsEnabled == 0) ? 0.0 : smoothedCaps[iid];
-    float2 uv = corners[vid];
+    uint bins = min(obs.capBins, u.capStride);
+    uint edge = min(vid / 2, bins);
+    uint row = iid * u.capStride;
+    float left = smoothedCaps[row + (edge > 0 ? edge - 1 : 0)];
+    float right = smoothedCaps[row + min(edge, bins - 1)];
+    float capFullness = (obs.kind < 0.5 && u.windowTopsEnabled == 0) ? 0.0 : (left + right) * 0.5;
+    float2 uv = float2(float(edge) / float(bins), float(vid % 2));
     float s = max(u.backingScale, 1.0);
 
     float maxCapH = (obs.kind > 0.5 ? 16.0 : 14.0) * s;

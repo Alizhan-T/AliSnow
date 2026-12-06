@@ -26,20 +26,21 @@ final class AliSnowLogicTests: XCTestCase {
         settings.selectMode(.sakura)
         settings.eyeComfort = 0.7
         settings.readingFocusEnabled = false
-        settings.targetFPS = 30
+        XCTAssertEqual(settings.targetFPS, 30)
+        settings.targetFPS = 60
 
         let reloaded = AppSettings(defaults: defaults, syncLaunchAtLogin: false)
         XCTAssertEqual(reloaded.weatherMode, .sakura)
         XCTAssertEqual(reloaded.intensity, WeatherMode.sakura.defaultIntensity, accuracy: 0.0001)
         XCTAssertEqual(reloaded.eyeComfort, 0.7, accuracy: 0.0001)
         XCTAssertFalse(reloaded.readingFocusEnabled)
-        XCTAssertEqual(reloaded.targetFPS, 30)
+        XCTAssertEqual(reloaded.targetFPS, 60)
 
         reloaded.resetDefaults()
         XCTAssertEqual(reloaded.weatherMode, .snow)
         XCTAssertEqual(reloaded.eyeComfort, 0.35, accuracy: 0.0001)
         XCTAssertTrue(reloaded.readingFocusEnabled)
-        XCTAssertEqual(reloaded.targetFPS, 60)
+        XCTAssertEqual(reloaded.targetFPS, 30)
     }
 
     // MARK: - ComfortPolicy Tests

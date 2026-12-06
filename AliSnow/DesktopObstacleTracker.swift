@@ -10,7 +10,7 @@ struct ObstacleRect: Equatable, Sendable {
     var kind: Float
     /// Smooth presence weight (0..1) for fade-in/out without jumping
     var weight: Float = 1.0
-    var padding2: Float = 0
+    var capBins: UInt32 = 1
     var padding3: Float = 0
 }
 
@@ -156,6 +156,26 @@ struct ObstacleInterpolator: Sendable {
     }
 }
 
+struct DesktopIcon: Equatable, Sendable {
+    let id: UInt64
+    let surface: CGRect
+
+    init(frame: CGRect, identity: String?, isImage: Bool) {
+        // Image bounds already describe the artwork. Other AX items include a selection cell.
+        let inset = isImage ? 0 : frame.width * 0.14
+        surface = CGRect(x: frame.minX + inset, y: frame.minY + (isImage ? 0 : 4),
+                         width: frame.width - 2 * inset, height: frame.height * 0.65)
+        var hash = Hasher()
+        if let identity, !identity.isEmpty {
+            hash.combine(identity)
+        } else {
+            hash.combine(frame.midX)
+            hash.combine(frame.midY)
+        }
+        id = UInt64(truncatingIfNeeded: hash.finalize()) | (1 << 63)
+    }
+}
+
 struct VisibleWindowInfo: Equatable, Sendable {
     let windowID: UInt64
     let rect: CGRect
@@ -212,7 +232,7 @@ enum DesktopObstacleScanner {
         includeDesktopFolders: Bool,
         includeWindowTops: Bool,
         ownProcessID: pid_t,
-        cachedFolderRects: [CGRect]? = nil,
+        cachedFolderRects: [DesktopIcon]? = nil,
         cachedWindows: [VisibleWindowInfo]? = nil
     ) -> [TrackedObstacle] {
         var results: [TrackedObstacle] = []
@@ -223,14 +243,14 @@ enum DesktopObstacleScanner {
 
         if includeDesktopFolders {
             let folderRects = cachedFolderRects ?? scanFinderDesktopIcons()
-            for (index, quartzRect) in folderRects.enumerated() where results.count < maxObstacles {
+            for icon in folderRects where results.count < maxObstacles {
                 if let local = convertQuartzRectToMetalPixels(
-                    quartzRect: quartzRect,
+                    quartzRect: icon.surface,
                     screenQuartzRect: screenQuartzRect,
-                    scale: snapshot.backingScale
+                    scale: snapshot.backingScale,
+                    isDesktopIcon: true
                 ) {
-                    let folderID = 0x8000_0000_0000_0000 | UInt64(index)
-                    results.append(TrackedObstacle(id: folderID, rect: ObstacleRect(bounds: local, kind: 1.0, weight: 1.0)))
+                    results.append(TrackedObstacle(id: icon.id, rect: ObstacleRect(bounds: local, kind: 1.0, weight: 1.0)))
                 }
             }
         }
@@ -278,24 +298,27 @@ enum DesktopObstacleScanner {
         return false
     }
 
-    static func scanFinderDesktopIcons() -> [CGRect] {
+    static func scanFinderDesktopIcons() -> [DesktopIcon] {
         return fetchFinderDesktopIcons()
     }
 
     static func convertQuartzRectToMetalPixels(
         quartzRect: CGRect,
         screenQuartzRect: CGRect,
-        scale: CGFloat
+        scale: CGFloat,
+        isDesktopIcon: Bool = false
     ) -> SIMD4<Float>? {
         let clipped = quartzRect.intersection(screenQuartzRect)
-        guard !clipped.isNull, clipped.width >= 24, clipped.height >= 20 else {
+        guard !clipped.isNull, clipped.width >= (isDesktopIcon ? 4 : 24), clipped.height >= (isDesktopIcon ? 1 : 20) else {
             return nil
         }
 
         // Ignore items touching the very top menu bar edge
         let localX = clipped.origin.x - screenQuartzRect.origin.x
         let localY = clipped.origin.y - screenQuartzRect.origin.y
-        if localY < 26 || localY > screenQuartzRect.height - 20 {
+        if isDesktopIcon {
+            guard quartzRect.minY >= screenQuartzRect.minY else { return nil }
+        } else if localY < 26 || localY > screenQuartzRect.height - 20 {
             return nil
         }
 
@@ -352,7 +375,7 @@ enum DesktopObstacleScanner {
     }
 
     /// Reads Finder Desktop icon bounding boxes via Accessibility API when granted.
-    private static func fetchFinderDesktopIcons() -> [CGRect] {
+    private static func fetchFinderDesktopIcons() -> [DesktopIcon] {
         guard AXIsProcessTrusted() else {
             return []
         }
@@ -364,6 +387,7 @@ enum DesktopObstacleScanner {
         }
 
         let appElement = AXUIElementCreateApplication(finderApp.processIdentifier)
+        AXUIElementSetMessagingTimeout(appElement, 0.3)
         var windowsValue: CFTypeRef?
         let winResult = AXUIElementCopyAttributeValue(appElement, kAXWindowsAttribute as CFString, &windowsValue)
         var candidateRoots: [AXUIElement] = []
@@ -380,13 +404,14 @@ enum DesktopObstacleScanner {
         }
         if winResult == .success, let windows = windowsValue as? [AXUIElement] {
             for window in windows {
-                if axSubrole(of: window) == "AXDesktopWindow" || axTitle(of: window)?.isEmpty == true {
+                if (axSubrole(of: window) == "AXDesktopWindow" || axRole(of: window) == (kAXScrollAreaRole as String)),
+                   !candidateRoots.contains(where: { CFEqual($0, window) }) {
                     candidateRoots.append(window)
                 }
             }
         }
 
-        var iconRects: [CGRect] = []
+        var iconRects: [DesktopIcon] = []
         var visited = 0
         for root in candidateRoots {
             collectDesktopIcons(from: root, depth: 0, visited: &visited, into: &iconRects)
@@ -401,25 +426,27 @@ enum DesktopObstacleScanner {
         from element: AXUIElement,
         depth: Int,
         visited: inout Int,
-        into results: inout [CGRect]
+        into results: inout [DesktopIcon]
     ) {
-        if depth > 4 || visited > 300 || results.count >= 40 {
+        if depth > 7 || visited >= 300 || results.count >= 40 {
             return
         }
         visited += 1
 
         let role = axRole(of: element)
-        if role == (kAXGroupRole as String) || role == "AXIcon" || role == (kAXImageRole as String) {
-            if let rect = axFrame(of: element),
-               rect.width >= 32 && rect.width <= 180 && rect.height >= 32 && rect.height <= 180 {
-                // Tighten top surface slightly to match the visual folder icon inside the selection cell
-                let capRect = CGRect(
-                    x: rect.origin.x + rect.width * 0.14,
-                    y: rect.origin.y + 4,
-                    width: rect.width * 0.72,
-                    height: rect.height * 0.65
-                )
-                results.append(capRect)
+        let isImage = role == (kAXImageRole as String)
+        let isItem = isImage || role == "AXIcon" || role == "AXButton" || role == "AXCell" || role == "AXGroup"
+        if isItem, let rect = axFrame(of: element),
+           rect.width >= 16, rect.width <= 256, rect.height >= 16, rect.height <= 256 {
+            var urlValue: CFTypeRef?
+            _ = AXUIElementCopyAttributeValue(element, kAXURLAttribute as CFString, &urlValue)
+            let identity = (urlValue as? URL)?.absoluteString ?? axTitle(of: element)
+            // An unnamed group may wrap several icons on a nearly empty desktop.
+            if role != "AXGroup" || identity?.isEmpty == false {
+                let icon = DesktopIcon(frame: rect, identity: identity, isImage: isImage)
+                if !results.contains(where: { $0.id == icon.id || $0.surface == icon.surface }) {
+                    results.append(icon)
+                }
                 return
             }
         }

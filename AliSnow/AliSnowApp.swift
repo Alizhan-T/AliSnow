@@ -34,14 +34,13 @@ final class SnowOverlayManager: ObservableObject {
     private var cancellables: Set<AnyCancellable> = []
     private var distributedObservers: [NSObjectProtocol] = []
     private var idleObstacleTimer: Timer?
-    private var dragObstacleTimer: Timer?
     private var comfortTimer: Timer?
     private var fullscreenCheckTimer: Timer?
     private var isScanInFlight = false
     private var scanRequestedWhileBusy = false
-    private var recentWindowDragUntil: Date = .distantPast
+    private var dragInProgress = false
     private var lastDragDispatchTime: CFTimeInterval = 0
-    private var cachedFinderIcons: [CGRect] = []
+    private var cachedFinderIcons: [DesktopIcon] = []
     private var lastFinderScanDate: Date = .distantPast
     private var dragEventMonitor: Any?
     private var lastScanConfig: ScanConfigSnapshot?
@@ -330,8 +329,6 @@ final class SnowOverlayManager: ObservableObject {
     private func stopAllTimersAndMonitors() {
         idleObstacleTimer?.invalidate()
         idleObstacleTimer = nil
-        dragObstacleTimer?.invalidate()
-        dragObstacleTimer = nil
         comfortTimer?.invalidate()
         comfortTimer = nil
         fullscreenCheckTimer?.invalidate()
@@ -348,21 +345,24 @@ final class SnowOverlayManager: ObservableObject {
             Task { @MainActor [weak self] in
                 guard let self, self.hasAnyRenderingDisplay, self.needsObstacleScan else { return }
                 if isMouseUp {
-                    self.recentWindowDragUntil = Date().addingTimeInterval(0.35)
-                    self.lastFinderScanDate = .distantPast
+                    guard self.dragInProgress else { return }
+                    self.dragInProgress = false
+                    if self.settings.desktopFoldersEnabled && NSWorkspace.shared.frontmostApplication?.bundleIdentifier == "com.apple.finder" {
+                        self.lastFinderScanDate = .distantPast
+                    }
                     self.triggerObstacleScanNow()
                     return
                 }
+                self.dragInProgress = true
                 guard now - self.lastDragDispatchTime >= 0.10 else { return }
                 self.lastDragDispatchTime = now
-                self.recentWindowDragUntil = Date().addingTimeInterval(0.45)
-                self.ensureDragTimerRunning()
                 self.triggerObstacleScanNow()
             }
         }
     }
 
     private func removeDragEventMonitor() {
+        dragInProgress = false
         if let monitor = dragEventMonitor {
             NSEvent.removeMonitor(monitor)
             dragEventMonitor = nil
@@ -394,8 +394,6 @@ final class SnowOverlayManager: ObservableObject {
         } else {
             idleObstacleTimer?.invalidate()
             idleObstacleTimer = nil
-            dragObstacleTimer?.invalidate()
-            dragObstacleTimer = nil
             removeDragEventMonitor()
         }
 
@@ -432,25 +430,6 @@ final class SnowOverlayManager: ObservableObject {
         }
     }
 
-    private func ensureDragTimerRunning() {
-        guard dragObstacleTimer == nil else { return }
-        let timer = Timer.scheduledTimer(withTimeInterval: 0.12, repeats: true) { [weak self] _ in
-            Task { @MainActor [weak self] in
-                guard let self else { return }
-                if Date() > self.recentWindowDragUntil || !self.hasAnyRenderingDisplay {
-                    self.dragObstacleTimer?.invalidate()
-                    self.dragObstacleTimer = nil
-                    return
-                }
-                self.triggerObstacleScanNow()
-            }
-        }
-        timer.tolerance = 0.02
-        dragObstacleTimer = timer
-    }
-
-    /// Reconciles overlay windows per CGDirectDisplayID so accumulated snowdrifts are preserved
-    /// whenever screen parameters update without disconnecting that display.
     private func setupOverlays() {
         let screens = NSScreen.screens
         var activeDisplayIDs: Set<CGDirectDisplayID> = []
@@ -650,6 +629,7 @@ final class SnowOverlayManager: ObservableObject {
         let primaryHeight = NSScreen.screens.first?.frame.height ?? 900
         let ownPID = ProcessInfo.processInfo.processIdentifier
         let shouldRefreshFinderIcons = includeFolders && Date().timeIntervalSince(lastFinderScanDate) >= 8.0
+        if shouldRefreshFinderIcons { lastFinderScanDate = Date() }
         let existingFinderIcons = cachedFinderIcons
 
         let scanTargets: [(displayID: CGDirectDisplayID, snapshot: ScreenDisplaySnapshot)] = overlaysByDisplay.values.map { overlay in
@@ -668,7 +648,7 @@ final class SnowOverlayManager: ObservableObject {
         isScanInFlight = true
         scanQueue.async { [weak self] in
             let visibleWindows = DesktopObstacleScanner.scanVisibleWindowsSnapshot(ownProcessID: ownPID)
-            let folderRects: [CGRect] = shouldRefreshFinderIcons
+            let folderRects: [DesktopIcon] = shouldRefreshFinderIcons
                 ? DesktopObstacleScanner.scanFinderDesktopIcons()
                 : existingFinderIcons
 
@@ -706,7 +686,6 @@ final class SnowOverlayManager: ObservableObject {
                 self.isScanInFlight = false
                 if shouldRefreshFinderIcons {
                     self.cachedFinderIcons = folderRects
-                    self.lastFinderScanDate = Date()
                 }
                 if self.scanRequestedWhileBusy {
                     self.scanRequestedWhileBusy = false
