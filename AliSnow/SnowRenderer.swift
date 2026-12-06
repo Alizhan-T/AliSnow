@@ -520,7 +520,7 @@ final class SnowRenderer: NSObject, MTKViewDelegate {
                 smooth[index] = remaining
             }
             let released = total / Float(bins) * fraction
-            if released > 0.032 {
+            if released > 0.032 && weatherMode != .rain {
                 spawnWindowAvalanche(bounds: bounds, fullness: released, velocityImpulse: impulse, scale: scale, canRedeposit: true)
             }
         }
@@ -590,7 +590,7 @@ final class SnowRenderer: NSObject, MTKViewDelegate {
 
     /// Spawns directional powder spray & snow clumps along the continuous cursor swipe segment [prevMouse, mousePos].
     private func spawnCursorSweepDebris(prevMouse: SIMD2<Float>, mousePos: SIMD2<Float>, mouseVel: SIMD2<Float>, scale: Float) {
-        guard cursorInteractionEnabled && accumulationEnabled && weatherMode.supportsAccumulation else { return }
+        guard cursorInteractionEnabled && accumulationEnabled && weatherMode.supportsAccumulation && weatherMode != .rain else { return }
         let stepDist = simd_length(mousePos - prevMouse)
         let speed = simd_length(mouseVel)
         guard stepDist > 2.0 * scale || speed > 40.0 * scale else { return }
@@ -738,7 +738,7 @@ final class SnowRenderer: NSObject, MTKViewDelegate {
 
     func clearAccumulation(animated: Bool = false) {
         finishSharedBufferWork()
-        if animated && isSnowing && viewportSize.x > 1 && weatherMode.supportsAccumulation {
+        if animated && isSnowing && viewportSize.x > 1 && weatherMode.supportsAccumulation && weatherMode != .rain {
             let scale = Float(mtkView?.window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2.0)
             let smoothBottom = smoothedBottomBuffer.contents().bindMemory(to: Float.self, capacity: Self.heightmapBinCount)
             for bin in stride(from: 0, to: Self.heightmapBinCount, by: 4) {
@@ -938,7 +938,8 @@ final class SnowRenderer: NSObject, MTKViewDelegate {
         let runsAccumulation = accumulationEnabled && weatherMode.supportsAccumulation
 
         // Only scan the 256-bin bottom heightmap on CPU twice per second when Santa is idle
-        if autoSantaEnabled && runsAccumulation && !santaState.isActive && (elapsedTime - lastPeakDriftCheckTime >= 0.5) {
+        let allowAutoPlow = autoSantaEnabled && runsAccumulation && weatherMode != .rain
+        if allowAutoPlow && !santaState.isActive && (elapsedTime - lastPeakDriftCheckTime >= 0.5) {
             cachedPeakDrift = peakBottomDrift()
             lastPeakDriftCheckTime = elapsedTime
         }
@@ -947,7 +948,7 @@ final class SnowRenderer: NSObject, MTKViewDelegate {
             deltaTime: dt,
             viewportWidth: viewportSize.x,
             scale: scale,
-            autoEnabled: autoSantaEnabled && accumulationEnabled,
+            autoEnabled: allowAutoPlow,
             peakDrift: cachedPeakDrift,
             supportsAccumulation: weatherMode.supportsAccumulation
         )
