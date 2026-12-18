@@ -195,10 +195,11 @@ final class RegressionTests: XCTestCase {
     // MARK: - Cursor Snowball
 
     func testSnowballUniformsMatchShaderLayout() {
-        // float2 x3 + float x5 = 44 bytes, padded to 8-byte alignment like the Metal struct.
-        XCTAssertEqual(MemoryLayout<SnowballUniforms>.stride, 48)
-        XCTAssertEqual(MemoryLayout<SnowballUniforms>.offset(of: \.radius), 24)
-        XCTAssertEqual(MemoryLayout<SnowballUniforms>.offset(of: \.contrastSoftness), 40)
+        // float4 x3 + float2 x3 + float x6 = 100 bytes, padded to 16-byte alignment like the Metal struct.
+        XCTAssertEqual(MemoryLayout<SnowballUniforms>.stride, 112)
+        XCTAssertEqual(MemoryLayout<SnowballUniforms>.offset(of: \.viewportSize), 48)
+        XCTAssertEqual(MemoryLayout<SnowballUniforms>.offset(of: \.radius), 72)
+        XCTAssertEqual(MemoryLayout<SnowballUniforms>.offset(of: \.seed), 96)
     }
 
     func testSnowballAppearsNextToPointerAndChasesIt() {
@@ -227,12 +228,57 @@ final class RegressionTests: XCTestCase {
     }
 
     func testSnowballRollsInTravelDirection() {
+        // The point of the ball facing the viewer must travel the same way as the ball.
+        // Short moves keep the total roll under a quarter turn so the direction is unambiguous.
+        let front = SIMD3<Float>(0, 0, 1)
+
+        var right = CursorSnowballState()
+        right.step(cursor: SIMD2(100, 100), deltaTime: 1.0 / 60.0, scale: 1)
+        for _ in 0..<4 { right.step(cursor: SIMD2(130, 100), deltaTime: 1.0 / 60.0, scale: 1) }
+        let movedRight = right.orientation.act(front)
+        XCTAssertGreaterThan(movedRight.x, 0.05)
+        XCTAssertEqual(movedRight.y, 0, accuracy: 0.001)
+        XCTAssertGreaterThan(right.squash(scale: 1), 0)
+
+        var down = CursorSnowballState()
+        down.step(cursor: SIMD2(100, 100), deltaTime: 1.0 / 60.0, scale: 1)
+        for _ in 0..<4 { down.step(cursor: SIMD2(100, 130), deltaTime: 1.0 / 60.0, scale: 1) }
+        let movedDown = down.orientation.act(front)
+        XCTAssertGreaterThan(movedDown.y, 0.05)
+        XCTAssertEqual(movedDown.x, 0, accuracy: 0.001)
+
+        // Rotation stays a pure rotation after a long run.
+        for i in 0..<2000 {
+            right.step(cursor: SIMD2(Float(i % 2) * 900, 300), deltaTime: 1.0 / 60.0, scale: 2)
+        }
+        XCTAssertEqual(simd_length(right.orientation.vector), 1, accuracy: 0.0001)
+        let m = right.uniforms(viewportSize: SIMD2(1000, 800), scale: 2, contrastSoftness: 0, time: 0)
+        XCTAssertEqual(simd_length(SIMD3(m.bodyFromView0.x, m.bodyFromView0.y, m.bodyFromView0.z)), 1, accuracy: 0.001)
+    }
+
+    func testSnowballShedsCrumbsOnlyWhileRunning() {
         var ball = CursorSnowballState()
-        ball.step(cursor: SIMD2(100, 100), deltaTime: 1.0 / 60.0, scale: 1)
-        let start = ball.rollAngle
-        for _ in 0..<5 { ball.step(cursor: SIMD2(400, 100), deltaTime: 1.0 / 60.0, scale: 1) }
-        XCTAssertGreaterThan(ball.rollAngle, start)
-        XCTAssertGreaterThan(ball.squash(scale: 1), 0)
+        ball.step(cursor: SIMD2(100, 100), deltaTime: 1.0 / 60.0, scale: 2)
+        XCTAssertEqual(ball.crumbsToShed(deltaTime: 1.0 / 60.0, scale: 2), 0, "Resting ball sheds nothing")
+
+        var crumbs = 0
+        for _ in 0..<20 {
+            ball.step(cursor: SIMD2(1500, 100), deltaTime: 1.0 / 60.0, scale: 2)
+            crumbs += ball.crumbsToShed(deltaTime: 1.0 / 60.0, scale: 2)
+        }
+        XCTAssertGreaterThan(crumbs, 3)
+        XCTAssertLessThanOrEqual(crumbs, 20 * 6)
+        // Crumbs break off behind the ball (it runs right, so to its left).
+        XCTAssertLessThan(ball.crumbOrigin(scale: 2).x, ball.position.x)
+
+        var calm = CursorSnowballState()
+        calm.step(cursor: SIMD2(100, 100), deltaTime: 1.0 / 60.0, scale: 2, motionScale: 0.5)
+        var calmCrumbs = 0
+        for _ in 0..<20 {
+            calm.step(cursor: SIMD2(1500, 100), deltaTime: 1.0 / 60.0, scale: 2, motionScale: 0.5)
+            calmCrumbs += calm.crumbsToShed(deltaTime: 1.0 / 60.0, scale: 2, motionScale: 0.5)
+        }
+        XCTAssertEqual(calmCrumbs, 0, "Calm motion keeps the screen still")
     }
 
     func testSnowballCalmMotionDoesNotOvershoot() {
@@ -266,7 +312,7 @@ final class RegressionTests: XCTestCase {
         ball.step(cursor: SIMD2(10, 10), deltaTime: 1.0 / 60.0, scale: 2)
         ball.step(cursor: SIMD2(3000, 2000), deltaTime: 5, scale: 2)
         XCTAssertTrue(ball.position.x.isFinite && ball.position.y.isFinite)
-        XCTAssertTrue(ball.rollAngle.isFinite)
+        XCTAssertTrue(ball.orientation.vector.x.isFinite && ball.orientation.vector.w.isFinite)
     }
 
     @MainActor

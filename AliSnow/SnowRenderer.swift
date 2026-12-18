@@ -658,6 +658,27 @@ final class SnowRenderer: NSObject, MTKViewDelegate {
     }
 
     /// Throws a lively snow fountain forward & upward off Santa's front plow blade as he cuts through snowdrifts.
+    /// Little bits of snow break off the back of the running snowball and fall away.
+    private func spawnSnowballCrumbs(deltaTime dt: Float, scale: Float) {
+        guard cursorSnowballEnabled && isSnowMode else { return }
+        let count = snowball.crumbsToShed(deltaTime: dt, scale: scale, motionScale: motionScale)
+        guard count > 0 else { return }
+        let origin = snowball.crumbOrigin(scale: scale)
+        let radius = CursorSnowballState.radiusPoints * scale
+        let velocity = snowball.velocity
+        for _ in 0..<count {
+            let jitter = SIMD2<Float>(Float.random(in: -0.45...0.45), Float.random(in: -0.25...0.25)) * radius
+            let kick = SIMD2<Float>(Float.random(in: -70...70), -Float.random(in: 40...160)) * scale
+            spawnDebris(
+                position: origin + jitter,
+                velocity: velocity * Float.random(in: 0.05...0.22) + kick,
+                sizePoints: Float.random(in: 1.1...2.6),
+                life: Float.random(in: 0.45...0.95),
+                canRedeposit: false
+            )
+        }
+    }
+
     private func spawnSantaPlowSpray(bladeX: Float, direction: Float, scale: Float) {
         guard viewportSize.x > 1, bladeX >= -20.0 * scale, bladeX <= viewportSize.x + 20.0 * scale else { return }
         let normX = max(0, min(0.9999, bladeX / viewportSize.x))
@@ -957,6 +978,7 @@ final class SnowRenderer: NSObject, MTKViewDelegate {
 
         elapsedTime += dt
         stepAndUploadObstacles(deltaTime: dt)
+        spawnSnowballCrumbs(deltaTime: dt, scale: scale)
         if cursorInteractionEnabled && simd_length_squared(mousePos - prevMouse) > 1.0 {
             spawnCursorSweepDebris(prevMouse: prevMouse, mousePos: mousePos, mouseVel: smoothedMouseVelocity, scale: scale)
         }
@@ -1146,7 +1168,8 @@ final class SnowRenderer: NSObject, MTKViewDelegate {
                 var snowballUniforms = snowball.uniforms(
                     viewportSize: viewportSize,
                     scale: scale,
-                    contrastSoftness: contrastSoftness
+                    contrastSoftness: contrastSoftness,
+                    time: elapsedTime
                 )
                 renderEncoder.setRenderPipelineState(snowballPipeline)
                 renderEncoder.setVertexBytes(&snowballUniforms, length: MemoryLayout<SnowballUniforms>.stride, index: 0)
