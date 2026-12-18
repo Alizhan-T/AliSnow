@@ -1358,31 +1358,86 @@ fragment float4 santaFragment(
     return combined;
 }
 
-// MARK: - Cursor Snowball
+// MARK: - Cursor Snowflake
 
-// Layout must match `SnowballUniforms` in CursorSnowball.swift.
-struct SnowballUniforms {
-    float4 bodyFromView0;     // Columns of the view -> body rotation (xyz), w unused
+// Layout must match `SnowflakeUniforms` in CursorSnowflake.swift.
+struct SnowflakeUniforms {
+    float4 bodyFromView0;     // Columns of the view -> flake body rotation (xyz), w unused
     float4 bodyFromView1;
     float4 bodyFromView2;
     float2 viewportSize;
-    float2 center;            // Ball center in pixels (top-left origin)
+    float2 center;            // Flake center in pixels (top-left origin)
     float2 velocity;          // Pixels per second
-    float radius;             // Pixels
+    float radius;             // Arm tip distance in pixels
     float visibility;         // 0..1 fade
-    float squash;             // 0 at rest .. 1 at full speed
+    float speedFactor;        // 0 at rest .. 1 at full speed
     float contrastSoftness;   // Comfort mode softening
     float time;
-    float seed;               // Per-ball texture seed
+    float seed;               // Per-flake shape seed
 };
 
-struct SnowballVertexOut {
+struct SnowflakeVertexOut {
     float4 position [[position]];
-    float2 local; // Position relative to the ball center in radius units (y down)
+    float2 local; // Position relative to the flake center in radius units (y down)
 };
 
-vertex SnowballVertexOut snowballVertex(
-    constant SnowballUniforms &u [[buffer(0)]],
+// Distance to segment a-b; `along` returns the 0..1 position of the closest point.
+static inline float cursorFlakeSegment(float2 p, float2 a, float2 b, thread float &along) {
+    float2 pa = p - a;
+    float2 ba = b - a;
+    along = clamp(dot(pa, ba) / dot(ba, ba), 0.0, 1.0);
+    return length(pa - ba * along);
+}
+
+// Stellar dendrite crystal: six fern-like arms with side branches and twigs around a hexagonal plate.
+// Returns the signed distance (negative inside); `spine` and `facets` light the inner ridges.
+static inline float cursorFlakeShape(float2 p, float variant, thread float &spine, thread float &facets) {
+    const float sector = M_PI_F / 3.0;
+    float r = length(p);
+    float a = atan2(p.y, p.x);
+    a -= floor((a + sector * 0.5) / sector) * sector;
+    a = abs(a); // Fold into one mirrored half-arm (0..30 degrees)
+    float2 q = r * float2(cos(a), sin(a));
+
+    float along;
+    float armDist = cursorFlakeSegment(q, float2(0.0), float2(0.94, 0.0), along);
+    float d = armDist - mix(0.050, 0.020, along);
+    spine = exp(-(armDist * armDist) / (0.012 * 0.012));
+
+    const float2 branchDir = float2(0.5, 0.8660254);
+    float lengthScale = 0.85 + 0.30 * variant;
+    for (int i = 0; i < 5; i++) {
+        float t = 0.30 + float(i) * 0.135;
+        float branchLength = (i < 4) ? (0.30 - 0.05 * float(i)) * lengthScale : 0.08;
+        float2 base = float2(t, 0.0);
+        float hb;
+        float branchDist = cursorFlakeSegment(q, base, base + branchDir * branchLength, hb);
+        d = min(d, branchDist - mix(0.026, 0.014, hb));
+        spine = max(spine, exp(-(branchDist * branchDist) / (0.010 * 0.010)) * 0.8);
+
+        // Twigs parallel to the arm, growing outward from each branch.
+        for (int j = 0; j < 3; j++) {
+            float u = 0.30 + float(j) * 0.24;
+            if (u * branchLength < 0.05) { continue; }
+            float2 twigBase = base + branchDir * (branchLength * u);
+            float twigLength = branchLength * (0.34 - 0.08 * float(j));
+            float ht;
+            float twigDist = cursorFlakeSegment(q, twigBase, twigBase + float2(twigLength, 0.0), ht);
+            d = min(d, twigDist - mix(0.013, 0.008, ht));
+        }
+    }
+
+    // Hexagonal center plate with an inner ring and star facets.
+    float hexDist = dot(q, float2(0.8660254, 0.5)) - 0.17;
+    d = min(d, hexDist);
+    float ringDist = (hexDist + 0.07) / 0.012;
+    facets = (hexDist < 0.0 ? exp(-ringDist * ringDist) : 0.0)
+        + (r < 0.17 ? exp(-(q.y * q.y) / (0.012 * 0.012)) : 0.0);
+    return d;
+}
+
+vertex SnowflakeVertexOut cursorSnowflakeVertex(
+    constant SnowflakeUniforms &u [[buffer(0)]],
     uint vid [[vertex_id]]
 ) {
     const float2 corners[6] = {
@@ -1390,98 +1445,76 @@ vertex SnowballVertexOut snowballVertex(
         float2(0.0, 1.0), float2(1.0, 0.0), float2(1.0, 1.0)
     };
 
-    SnowballVertexOut out;
+    SnowflakeVertexOut out;
     if (u.visibility <= 0.003) {
         out.position = float4(-2.0, -2.0, 0.0, 1.0);
         out.local = float2(0.0);
         return out;
     }
 
-    // Quad covers the stretched, lumpy ball plus its contact shadow underneath.
-    float2 local = (corners[vid] * 2.0 - 1.0) * 2.0 + float2(0.0, 0.45);
+    // Quad covers the flake plus its glow.
+    float2 local = (corners[vid] * 2.0 - 1.0) * 1.3;
     float2 pixel = u.center + local * u.radius;
     out.position = float4(toNDC(pixel, u.viewportSize), 0.0, 1.0);
     out.local = local;
     return out;
 }
 
-// Soft-edged ellipse mask, antialiased in screen space.
-static inline float snowballEllipse(float2 p, float2 center, float2 size) {
-    float e = length((p - center) / size);
-    float w = max(fwidth(e), 0.001);
-    return 1.0 - smoothstep(1.0 - w, 1.0 + w, e);
-}
-
-fragment float4 snowballFragment(
-    SnowballVertexOut in [[stage_in]],
-    constant SnowballUniforms &u [[buffer(0)]]
+fragment float4 cursorSnowflakeFragment(
+    SnowflakeVertexOut in [[stage_in]],
+    constant SnowflakeUniforms &u [[buffer(0)]]
 ) {
-    float2 p = in.local;
+    float3x3 bodyFromView = float3x3(u.bodyFromView0.xyz, u.bodyFromView1.xyz, u.bodyFromView2.xyz);
+    // Flake normal in view space (third row of bodyFromView = third column of its transpose).
+    float3 normal = transpose(bodyFromView) * float3(0.0, 0.0, 1.0);
+    float facing = max(abs(normal.z), 0.2);
 
-    // Cartoon squash & stretch along the direction of travel.
-    float speed = length(u.velocity);
-    float2 dir = speed > 0.001 ? u.velocity / speed : float2(1.0, 0.0);
-    float2 perp = float2(-dir.y, dir.x);
-    float stretch = 1.0 + 0.18 * u.squash;
-    float2 q = dir * (dot(p, dir) / stretch) + perp * (dot(p, perp) * stretch);
+    // Project this pixel onto the tilted flake plane (orthographic view) and into flake space.
+    float2 v = in.local;
+    float planeZ = -(normal.x * v.x + normal.y * v.y) / (normal.z >= 0.0 ? facing : -facing);
+    float2 p = (bodyFromView * float3(v, planeZ)).xy;
 
-    float d = length(q);
-    float aa = max(fwidth(d), 0.001);
-    float ballA = 1.0 - smoothstep(1.0 - aa, 1.0 + aa, d);
+    float variant = 0.5 + 0.5 * sin(u.seed * 3.1);
+    float spine;
+    float facets;
+    float d = cursorFlakeShape(p, variant, spine, facets);
 
-    // Soft oval shadow on the "ground" below the ball.
-    float2 sp = (p - float2(0.0, 1.03)) / float2(0.95, 0.22);
-    float shadowA = exp(-dot(sp, sp) * 2.2) * 0.25 * (1.0 - ballA);
+    float aa = max(fwidth(d), 0.002);
+    float shape = 1.0 - smoothstep(-aa, aa, d);
 
-    float3 color = float3(1.0);
-    if (ballA > 0.0) {
-        float dc = min(d, 1.0);
-        float z = sqrt(max(0.0, 1.0 - dc * dc));
-        float3 n = float3(q, z);
+    // Ice look: bright light-catching edges, deeper translucent blue core, glowing ridges.
+    float inner = clamp(-d / 0.035, 0.0, 1.0);
+    float3 color = mix(float3(0.88, 0.95, 1.0), float3(0.58, 0.74, 0.95), inner * 0.65);
+    color += spine * 0.45 + facets * 0.35;
 
-        // Two-tone cel shading: crisp white body with a soft blue shadow crescent.
-        float3 lightDir = normalize(float3(-0.45, -0.62, 0.64)); // From the top-left (y is down)
-        float ndl = dot(n, lightDir);
-        float bandWidth = max(fwidth(ndl), 0.01);
-        float lit = smoothstep(0.35 - bandWidth, 0.35 + bandWidth, ndl);
-        color = mix(float3(0.70, 0.82, 0.98), float3(0.98, 0.99, 1.0), lit);
+    // Flash of reflected light when the tilting flake catches the light.
+    float3 lightDir = normalize(float3(-0.45, -0.62, 0.64));
+    float3 halfVec = normalize(lightDir + float3(0.0, 0.0, 1.0));
+    color += pow(max(dot(normal, halfVec), 0.0), 30.0) * 0.55;
+    color = mix(min(color, float3(1.0)), float3(0.90, 0.92, 0.95), u.contrastSoftness * 0.3);
+    float crystalA = shape * (0.95 - 0.25 * inner);
 
-        // A few pale snow spots painted on the ball, so you can see it roll.
-        float3x3 bodyFromView = float3x3(u.bodyFromView0.xyz, u.bodyFromView1.xyz, u.bodyFromView2.xyz);
-        float3 body = bodyFromView * n;
-        float a = u.seed;
-        float3 spots[4] = {
-            normalize(float3(cos(a), sin(a), 0.35)),
-            normalize(float3(cos(a + 2.3), 0.4, sin(a + 2.3))),
-            normalize(float3(-0.2, cos(a + 4.1), sin(a + 4.1))),
-            normalize(float3(sin(a + 1.1), -0.6, cos(a + 1.1)))
-        };
-        const float spotSizes[4] = { 0.955, 0.975, 0.965, 0.980 };
-        float spot = 0.0;
-        for (int i = 0; i < 4; i++) {
-            float c = dot(body, spots[i]);
-            float w = max(fwidth(c), 0.002);
-            spot = max(spot, smoothstep(spotSizes[i] - w, spotSizes[i] + w, c));
-        }
-        color = mix(color, color * float3(0.86, 0.92, 1.0), spot * 0.55);
+    // Cold blue glow around the crystal.
+    float glowA = (exp(-max(d, 0.0) / 0.07) * 0.40 * (1.0 + 0.4 * u.speedFactor)
+        + exp(-dot(p, p) * 2.5) * 0.12) * (1.0 - shape);
 
-        // Glossy cartoon highlight: a soft oval plus a tiny dot, fixed to the light.
-        float highlight = snowballEllipse(q, float2(-0.38, -0.42), float2(0.24, 0.14));
-        float glint = snowballEllipse(q, float2(-0.11, -0.59), float2(0.075, 0.075));
-        color += (highlight + glint) * 0.6;
-        color = min(color, float3(1.0));
-
-        // Thin blue outline keeps the ball readable on light and dark backgrounds.
-        float outline = smoothstep(0.90 - aa, 0.95, d);
-        color = mix(color, float3(0.45, 0.58, 0.82), outline);
-
-        color = mix(color, float3(0.90, 0.92, 0.95), u.contrastSoftness * 0.3);
+    // Twinkling sparkles at the six arm tips.
+    float sparkle = 0.0;
+    for (int k = 0; k < 6; k++) {
+        float angle = float(k) * M_PI_F / 3.0;
+        float2 tip = 0.94 * float2(cos(angle), sin(angle));
+        float2 dt = p - tip;
+        float twinkle = pow(0.5 + 0.5 * sin(u.time * 2.3 + float(k) * 1.7 + u.seed), 8.0);
+        sparkle += exp(-dot(dt, dt) / 0.0012) * twinkle;
     }
 
     float fade = clamp(u.visibility, 0.0, 1.0) * mix(1.0, 0.82, clamp(u.contrastSoftness, 0.0, 1.0));
-    float4 ball = linearPremul(color, ballA * fade);
-    float4 shadow = linearPremul(float3(0.05, 0.06, 0.10), shadowA * fade);
-    float4 combined = ball + shadow * (1.0 - ball.a);
+    float4 glow = linearPremul(float3(0.50, 0.70, 1.0), glowA * fade);
+    float4 crystal = linearPremul(color, crystalA * fade);
+    float4 combined = crystal + glow * (1.0 - crystal.a);
+    // Sparkles add light on top (premultiplied additive).
+    combined.rgb += linearPremul(float3(1.0, 0.98, 0.92), min(sparkle, 1.0) * fade).rgb;
+    combined.a = max(combined.a, min(sparkle, 1.0) * fade);
     if (combined.a < 0.003) discard_fragment();
     return combined;
 }

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- A sparkling ice-crystal snowflake floats after the cursor in Snow and Blizzard modes: it spins, leans into its motion, flashes when it catches the light, twinkles at the tips and sheds a little snow dust when flying fast. Toggle it in Settings → **Snowflake Follows Cursor**.
+
 ## [1.3.3](https://github.com/Alizhan-T/AliSnow/releases/tag/v1.3.3) · 2026-12-18
 
 - Settings changes and slider drags no longer query display brightness through IOKit; the comfort environment is cached and refreshed by the comfort timer and by power, accessibility, wake and unlock events.

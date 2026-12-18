@@ -45,13 +45,13 @@
         }
       }
     },
-    "A little snowball rolls after your pointer in Snow and Blizzard modes.": {
+    "A sparkling ice-crystal snowflake floats after your pointer in Snow and Blizzard modes.": {
       "extractionState": "manual",
       "localizations": {
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "В режимах «Снег» и «Метель» за указателем катится маленький снежок."
+            "value": "В режимах «Снег» и «Метель» за указателем летит сверкающая снежинка-кристалл."
           }
         }
       }
@@ -892,13 +892,13 @@
         }
       }
     },
-    "Snowball Follows Cursor": {
+    "Snowflake Follows Cursor": {
       "extractionState": "manual",
       "localizations": {
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Снежок бежит за курсором"
+            "value": "Снежинка летит за курсором"
           }
         }
       }

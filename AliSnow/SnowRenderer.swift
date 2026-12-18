@@ -116,7 +116,7 @@ final class SnowRenderer: NSObject, MTKViewDelegate {
     private let atmospherePipeline: MTLRenderPipelineState
     private let debrisPipeline: MTLRenderPipelineState
     private let santaPipeline: MTLRenderPipelineState
-    private let snowballPipeline: MTLRenderPipelineState
+    private let snowflakePipeline: MTLRenderPipelineState
     private let santaTexture: MTLTexture?
 
     private let particleBuffer: MTLBuffer
@@ -147,7 +147,7 @@ final class SnowRenderer: NSObject, MTKViewDelegate {
     private var obstacleCount: Int = 0
     private var widestCap = 1
     private var santaState = SantaPlowState()
-    private var snowball = CursorSnowballState()
+    private var snowflake = CursorSnowflakeState()
     private var lightningFlash: Float = 0
     private var nextLightningTime: Float = 5.0
     // Simulation buffers are shared and persist between frames. The CPU may touch them
@@ -170,7 +170,7 @@ final class SnowRenderer: NSObject, MTKViewDelegate {
             guard isSnowing != oldValue else { return }
             lastMousePosition = nil
             smoothedMouseVelocity = .zero
-            snowball.reset()
+            snowflake.reset()
             if isSnowing {
                 lastFrameTime = CACurrentMediaTime()
                 needsClearFrameBeforePause = false
@@ -212,10 +212,10 @@ final class SnowRenderer: NSObject, MTKViewDelegate {
     var contrastSoftness: Float = 0.0
     var allowLightning: Bool = true
     var autoSantaEnabled: Bool = true
-    /// A little snowball runs after the pointer in Snow and Blizzard modes.
-    var cursorSnowballEnabled: Bool = true {
+    /// A large ice-crystal snowflake floats after the pointer in Snow and Blizzard modes.
+    var cursorSnowflakeEnabled: Bool = true {
         didSet {
-            if !cursorSnowballEnabled { snowball.reset() }
+            if !cursorSnowflakeEnabled { snowflake.reset() }
         }
     }
     var intensityMultiplier: Double = 1.0 {
@@ -313,8 +313,8 @@ final class SnowRenderer: NSObject, MTKViewDelegate {
         let debrisFrag = try Self.requireFunction("debrisFragment", from: library)
         let santaVert = try Self.requireFunction("santaVertex", from: library)
         let santaFrag = try Self.requireFunction("santaFragment", from: library)
-        let snowballVert = try Self.requireFunction("snowballVertex", from: library)
-        let snowballFrag = try Self.requireFunction("snowballFragment", from: library)
+        let snowflakeVert = try Self.requireFunction("cursorSnowflakeVertex", from: library)
+        let snowflakeFrag = try Self.requireFunction("cursorSnowflakeFragment", from: library)
 
         self.shaderLoadSource = loadSource
         self.device = device
@@ -363,8 +363,8 @@ final class SnowRenderer: NSObject, MTKViewDelegate {
             self.santaPipeline = try Self.makeAlphaBlendedPipeline(
                 device: device, vertex: santaVert, fragment: santaFrag, pixelFormat: mtkView.colorPixelFormat
             )
-            self.snowballPipeline = try Self.makeAlphaBlendedPipeline(
-                device: device, vertex: snowballVert, fragment: snowballFrag, pixelFormat: mtkView.colorPixelFormat
+            self.snowflakePipeline = try Self.makeAlphaBlendedPipeline(
+                device: device, vertex: snowflakeVert, fragment: snowflakeFrag, pixelFormat: mtkView.colorPixelFormat
             )
         } catch {
             throw RendererInitError.pipelineFailed(error.localizedDescription)
@@ -657,28 +657,28 @@ final class SnowRenderer: NSObject, MTKViewDelegate {
         }
     }
 
-    /// Throws a lively snow fountain forward & upward off Santa's front plow blade as he cuts through snowdrifts.
-    /// Little bits of snow break off the back of the running snowball and fall away.
-    private func spawnSnowballCrumbs(deltaTime dt: Float, scale: Float) {
-        guard cursorSnowballEnabled && isSnowMode else { return }
-        let count = snowball.crumbsToShed(deltaTime: dt, scale: scale, motionScale: motionScale)
+    /// A little snow dust drifts off the trailing edge of the flying cursor snowflake.
+    private func spawnSnowflakeDust(deltaTime dt: Float, scale: Float) {
+        guard cursorSnowflakeEnabled && isSnowMode else { return }
+        let count = snowflake.dustToShed(deltaTime: dt, scale: scale, motionScale: motionScale)
         guard count > 0 else { return }
-        let origin = snowball.crumbOrigin(scale: scale)
-        let radius = CursorSnowballState.radiusPoints * scale
-        let velocity = snowball.velocity
+        let origin = snowflake.dustOrigin(scale: scale)
+        let radius = CursorSnowflakeState.radiusPoints * scale * 0.5
+        let velocity = snowflake.velocity
         for _ in 0..<count {
             let jitter = SIMD2<Float>(Float.random(in: -0.45...0.45), Float.random(in: -0.25...0.25)) * radius
-            let kick = SIMD2<Float>(Float.random(in: -70...70), -Float.random(in: 40...160)) * scale
+            let kick = SIMD2<Float>(Float.random(in: -50...50), -Float.random(in: 10...80)) * scale
             spawnDebris(
                 position: origin + jitter,
-                velocity: velocity * Float.random(in: 0.05...0.22) + kick,
-                sizePoints: Float.random(in: 1.1...2.6),
-                life: Float.random(in: 0.45...0.95),
+                velocity: velocity * Float.random(in: 0.04...0.15) + kick,
+                sizePoints: Float.random(in: 0.8...1.8),
+                life: Float.random(in: 0.5...1.0),
                 canRedeposit: false
             )
         }
     }
 
+    /// Throws a lively snow fountain forward & upward off Santa's front plow blade as he cuts through snowdrifts.
     private func spawnSantaPlowSpray(bladeX: Float, direction: Float, scale: Float) {
         guard viewportSize.x > 1, bladeX >= -20.0 * scale, bladeX <= viewportSize.x + 20.0 * scale else { return }
         let normX = max(0, min(0.9999, bladeX / viewportSize.x))
@@ -935,13 +935,13 @@ final class SnowRenderer: NSObject, MTKViewDelegate {
         }
 
         let scale = Float(backingScaleCG)
-        let showsSnowball = cursorSnowballEnabled && isSnowMode
-        let pointer = (cursorInteractionEnabled || showsSnowball)
+        let showsSnowflake = cursorSnowflakeEnabled && isSnowMode
+        let pointer = (cursorInteractionEnabled || showsSnowflake)
             ? currentMousePositionInPixels(in: view, scale: scale)
             : nil
-        if showsSnowball || snowball.isVisible {
-            snowball.step(
-                cursor: showsSnowball ? pointer : nil,
+        if showsSnowflake || snowflake.isVisible {
+            snowflake.step(
+                cursor: showsSnowflake ? pointer : nil,
                 deltaTime: dt,
                 scale: scale,
                 motionScale: motionScale
@@ -978,7 +978,7 @@ final class SnowRenderer: NSObject, MTKViewDelegate {
 
         elapsedTime += dt
         stepAndUploadObstacles(deltaTime: dt)
-        spawnSnowballCrumbs(deltaTime: dt, scale: scale)
+        spawnSnowflakeDust(deltaTime: dt, scale: scale)
         if cursorInteractionEnabled && simd_length_squared(mousePos - prevMouse) > 1.0 {
             spawnCursorSweepDebris(prevMouse: prevMouse, mousePos: mousePos, mouseVel: smoothedMouseVelocity, scale: scale)
         }
@@ -1101,7 +1101,7 @@ final class SnowRenderer: NSObject, MTKViewDelegate {
             computeEncoder.endEncoding()
         }
 
-        // 2. GPU Render: Lightning -> Drifts -> Caps -> Falling Particles -> Debris Clumps -> Santa Snowplow -> Cursor Snowball
+        // 2. GPU Render: Lightning -> Drifts -> Caps -> Falling Particles -> Debris Clumps -> Santa Snowplow -> Cursor Snowflake
         if let renderEncoder = commandBuffer.makeRenderCommandEncoder(descriptor: renderPassDescriptor) {
             if lightningFlash > 0.005 {
                 renderEncoder.setRenderPipelineState(atmospherePipeline)
@@ -1164,16 +1164,17 @@ final class SnowRenderer: NSObject, MTKViewDelegate {
                 renderEncoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 6)
             }
 
-            if snowball.isVisible {
-                var snowballUniforms = snowball.uniforms(
+            if snowflake.isVisible {
+                var snowflakeUniforms = snowflake.uniforms(
                     viewportSize: viewportSize,
                     scale: scale,
                     contrastSoftness: contrastSoftness,
-                    time: elapsedTime
+                    time: elapsedTime,
+                    motionScale: motionScale
                 )
-                renderEncoder.setRenderPipelineState(snowballPipeline)
-                renderEncoder.setVertexBytes(&snowballUniforms, length: MemoryLayout<SnowballUniforms>.stride, index: 0)
-                renderEncoder.setFragmentBytes(&snowballUniforms, length: MemoryLayout<SnowballUniforms>.stride, index: 0)
+                renderEncoder.setRenderPipelineState(snowflakePipeline)
+                renderEncoder.setVertexBytes(&snowflakeUniforms, length: MemoryLayout<SnowflakeUniforms>.stride, index: 0)
+                renderEncoder.setFragmentBytes(&snowflakeUniforms, length: MemoryLayout<SnowflakeUniforms>.stride, index: 0)
                 renderEncoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 6)
             }
             renderEncoder.endEncoding()
