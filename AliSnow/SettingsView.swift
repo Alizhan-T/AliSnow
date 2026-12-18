@@ -182,6 +182,13 @@ struct SettingsView: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, alignment: .leading)
+
+                Toggle("Snowball Follows Cursor", isOn: $settings.cursorSnowballEnabled)
+                    .accessibilityIdentifier("cursorSnowball")
+                Text("A little snowball rolls after your pointer in Snow and Blizzard modes.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
             }
 
             HStack {

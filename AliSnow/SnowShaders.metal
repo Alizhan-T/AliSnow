@@ -1357,3 +1357,110 @@ fragment float4 santaFragment(
     if (combined.a < 0.005) discard_fragment();
     return combined;
 }
+
+// MARK: - Cursor Snowball
+
+// Layout must match `SnowballUniforms` in CursorSnowball.swift.
+struct SnowballUniforms {
+    float2 viewportSize;
+    float2 center;           // Ball center in pixels (top-left origin)
+    float2 velocity;         // Pixels per second
+    float radius;            // Pixels
+    float rollAngle;         // Radians, grows while rolling right
+    float visibility;        // 0..1 fade
+    float squash;            // 0 at rest .. 1 at full speed
+    float contrastSoftness;  // Comfort mode softening
+};
+
+struct SnowballVertexOut {
+    float4 position [[position]];
+    float2 local; // Position relative to the ball center in radius units (y down)
+};
+
+static inline float snowballHash(float2 p) {
+    p = fract(p * float2(123.34, 456.21));
+    p += dot(p, p + 45.32);
+    return fract(p.x * p.y);
+}
+
+vertex SnowballVertexOut snowballVertex(
+    constant SnowballUniforms &u [[buffer(0)]],
+    uint vid [[vertex_id]]
+) {
+    const float2 corners[6] = {
+        float2(0.0, 0.0), float2(1.0, 0.0), float2(0.0, 1.0),
+        float2(0.0, 1.0), float2(1.0, 0.0), float2(1.0, 1.0)
+    };
+
+    SnowballVertexOut out;
+    if (u.visibility <= 0.003) {
+        out.position = float4(-2.0, -2.0, 0.0, 1.0);
+        out.local = float2(0.0);
+        return out;
+    }
+
+    // Quad covers the stretched ball plus its soft contact shadow underneath.
+    float2 local = (corners[vid] * 2.0 - 1.0) * 1.9 + float2(0.0, 0.45);
+    float2 pixel = u.center + local * u.radius;
+    out.position = float4(toNDC(pixel, u.viewportSize), 0.0, 1.0);
+    out.local = local;
+    return out;
+}
+
+fragment float4 snowballFragment(
+    SnowballVertexOut in [[stage_in]],
+    constant SnowballUniforms &u [[buffer(0)]]
+) {
+    float2 p = in.local;
+
+    // Stretch along the direction of travel, thinner across it (keeps a lively, squishy feel).
+    float speed = length(u.velocity);
+    float2 dir = speed > 0.001 ? u.velocity / speed : float2(1.0, 0.0);
+    float2 perp = float2(-dir.y, dir.x);
+    float stretch = 1.0 + 0.22 * u.squash;
+    float2 q = dir * (dot(p, dir) / stretch) + perp * (dot(p, perp) * stretch);
+
+    float d = length(q);
+    float aa = max(fwidth(d), 0.001);
+    float ballA = 1.0 - smoothstep(1.0 - aa, 1.0 + aa, d);
+
+    // Soft contact shadow below the ball.
+    float2 sp = (p - float2(0.0, 1.02)) / float2(0.95, 0.26);
+    float shadowA = exp(-dot(sp, sp) * 2.2) * 0.20 * (1.0 - ballA);
+
+    float3 color = float3(1.0);
+    if (ballA > 0.0) {
+        float dc = min(d, 1.0);
+        float z = sqrt(max(0.0, 1.0 - dc * dc));
+        float3 n = normalize(float3(q, z));
+        float3 lightDir = normalize(float3(-0.45, -0.6, 0.66)); // From the top-left (y is down)
+        float diffuse = clamp(dot(n, lightDir), 0.0, 1.0);
+
+        color = mix(float3(0.70, 0.78, 0.90), float3(1.0), 0.35 + 0.65 * diffuse);
+        color = mix(color, float3(0.62, 0.72, 0.88), smoothstep(0.72, 1.0, dc) * 0.35);
+
+        // Snow grains rotate with the roll so the ball visibly tumbles as it runs.
+        float c = cos(u.rollAngle);
+        float s = sin(u.rollAngle);
+        float2 r = float2(c * q.x - s * q.y, s * q.x + c * q.y) / (0.55 + 0.45 * z);
+        float2 g = r * 2.6;
+        float2 cell = floor(g);
+        float2 f = fract(g) - 0.5;
+        float h = snowballHash(cell);
+        float2 jitter = (float2(snowballHash(cell + 17.0), snowballHash(cell + 41.0)) - 0.5) * 0.5;
+        float grain = smoothstep(0.22, 0.10, length(f - jitter)) * step(0.45, h);
+        color *= 1.0 - 0.17 * grain * z;
+
+        // Specular glint.
+        float3 halfVec = normalize(lightDir + float3(0.0, 0.0, 1.0));
+        color += pow(clamp(dot(n, halfVec), 0.0, 1.0), 28.0) * 0.5;
+        color = mix(min(color, float3(1.0)), float3(0.90, 0.92, 0.95), u.contrastSoftness * 0.3);
+    }
+
+    float fade = clamp(u.visibility, 0.0, 1.0) * mix(1.0, 0.82, clamp(u.contrastSoftness, 0.0, 1.0));
+    float4 ball = linearPremul(color, ballA * fade);
+    float4 shadow = linearPremul(float3(0.10, 0.13, 0.20), shadowA * fade);
+    float4 combined = ball + shadow * (1.0 - ball.a);
+    if (combined.a < 0.003) discard_fragment();
+    return combined;
+}

@@ -116,6 +116,7 @@ final class SnowRenderer: NSObject, MTKViewDelegate {
     private let atmospherePipeline: MTLRenderPipelineState
     private let debrisPipeline: MTLRenderPipelineState
     private let santaPipeline: MTLRenderPipelineState
+    private let snowballPipeline: MTLRenderPipelineState
     private let santaTexture: MTLTexture?
 
     private let particleBuffer: MTLBuffer
@@ -146,6 +147,7 @@ final class SnowRenderer: NSObject, MTKViewDelegate {
     private var obstacleCount: Int = 0
     private var widestCap = 1
     private var santaState = SantaPlowState()
+    private var snowball = CursorSnowballState()
     private var lightningFlash: Float = 0
     private var nextLightningTime: Float = 5.0
     // Simulation buffers are shared and persist between frames. The CPU may touch them
@@ -168,6 +170,7 @@ final class SnowRenderer: NSObject, MTKViewDelegate {
             guard isSnowing != oldValue else { return }
             lastMousePosition = nil
             smoothedMouseVelocity = .zero
+            snowball.reset()
             if isSnowing {
                 lastFrameTime = CACurrentMediaTime()
                 needsClearFrameBeforePause = false
@@ -209,6 +212,12 @@ final class SnowRenderer: NSObject, MTKViewDelegate {
     var contrastSoftness: Float = 0.0
     var allowLightning: Bool = true
     var autoSantaEnabled: Bool = true
+    /// A little snowball runs after the pointer in Snow and Blizzard modes.
+    var cursorSnowballEnabled: Bool = true {
+        didSet {
+            if !cursorSnowballEnabled { snowball.reset() }
+        }
+    }
     var intensityMultiplier: Double = 1.0 {
         didSet { recalculateActiveParticles() }
     }
@@ -304,6 +313,8 @@ final class SnowRenderer: NSObject, MTKViewDelegate {
         let debrisFrag = try Self.requireFunction("debrisFragment", from: library)
         let santaVert = try Self.requireFunction("santaVertex", from: library)
         let santaFrag = try Self.requireFunction("santaFragment", from: library)
+        let snowballVert = try Self.requireFunction("snowballVertex", from: library)
+        let snowballFrag = try Self.requireFunction("snowballFragment", from: library)
 
         self.shaderLoadSource = loadSource
         self.device = device
@@ -351,6 +362,9 @@ final class SnowRenderer: NSObject, MTKViewDelegate {
             )
             self.santaPipeline = try Self.makeAlphaBlendedPipeline(
                 device: device, vertex: santaVert, fragment: santaFrag, pixelFormat: mtkView.colorPixelFormat
+            )
+            self.snowballPipeline = try Self.makeAlphaBlendedPipeline(
+                device: device, vertex: snowballVert, fragment: snowballFrag, pixelFormat: mtkView.colorPixelFormat
             )
         } catch {
             throw RendererInitError.pipelineFailed(error.localizedDescription)
@@ -900,9 +914,22 @@ final class SnowRenderer: NSObject, MTKViewDelegate {
         }
 
         let scale = Float(backingScaleCG)
+        let showsSnowball = cursorSnowballEnabled && isSnowMode
+        let pointer = (cursorInteractionEnabled || showsSnowball)
+            ? currentMousePositionInPixels(in: view, scale: scale)
+            : nil
+        if showsSnowball || snowball.isVisible {
+            snowball.step(
+                cursor: showsSnowball ? pointer : nil,
+                deltaTime: dt,
+                scale: scale,
+                motionScale: motionScale
+            )
+        }
+
         let mousePos: SIMD2<Float>
         let prevMouse: SIMD2<Float>
-        if cursorInteractionEnabled, let current = currentMousePositionInPixels(in: view, scale: scale) {
+        if cursorInteractionEnabled, let current = pointer {
             mousePos = current
             prevMouse = lastMousePosition ?? current
 
@@ -1052,7 +1079,7 @@ final class SnowRenderer: NSObject, MTKViewDelegate {
             computeEncoder.endEncoding()
         }
 
-        // 2. GPU Render: Lightning -> Drifts -> Caps -> Falling Particles -> Debris Clumps -> Santa Snowplow
+        // 2. GPU Render: Lightning -> Drifts -> Caps -> Falling Particles -> Debris Clumps -> Santa Snowplow -> Cursor Snowball
         if let renderEncoder = commandBuffer.makeRenderCommandEncoder(descriptor: renderPassDescriptor) {
             if lightningFlash > 0.005 {
                 renderEncoder.setRenderPipelineState(atmospherePipeline)
@@ -1112,6 +1139,18 @@ final class SnowRenderer: NSObject, MTKViewDelegate {
                 renderEncoder.setVertexBytes(&uniforms, length: MemoryLayout<WeatherUniforms>.stride, index: 0)
                 renderEncoder.setFragmentTexture(santaTex, index: 0)
                 renderEncoder.setFragmentBytes(&uniforms, length: MemoryLayout<WeatherUniforms>.stride, index: 0)
+                renderEncoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 6)
+            }
+
+            if snowball.isVisible {
+                var snowballUniforms = snowball.uniforms(
+                    viewportSize: viewportSize,
+                    scale: scale,
+                    contrastSoftness: contrastSoftness
+                )
+                renderEncoder.setRenderPipelineState(snowballPipeline)
+                renderEncoder.setVertexBytes(&snowballUniforms, length: MemoryLayout<SnowballUniforms>.stride, index: 0)
+                renderEncoder.setFragmentBytes(&snowballUniforms, length: MemoryLayout<SnowballUniforms>.stride, index: 0)
                 renderEncoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 6)
             }
             renderEncoder.endEncoding()

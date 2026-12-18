@@ -1,4 +1,5 @@
 import Metal
+import simd
 import XCTest
 @testable import AliSnow
 
@@ -189,5 +190,98 @@ final class RegressionTests: XCTestCase {
                 XCTAssertGreaterThan(caps[stride + x], 98_000)
             }
         }
+    }
+
+    // MARK: - Cursor Snowball
+
+    func testSnowballUniformsMatchShaderLayout() {
+        // float2 x3 + float x5 = 44 bytes, padded to 8-byte alignment like the Metal struct.
+        XCTAssertEqual(MemoryLayout<SnowballUniforms>.stride, 48)
+        XCTAssertEqual(MemoryLayout<SnowballUniforms>.offset(of: \.radius), 24)
+        XCTAssertEqual(MemoryLayout<SnowballUniforms>.offset(of: \.contrastSoftness), 40)
+    }
+
+    func testSnowballAppearsNextToPointerAndChasesIt() {
+        var ball = CursorSnowballState()
+        let scale: Float = 2
+        let offset = CursorSnowballState.restOffsetPoints * scale
+        XCTAssertFalse(ball.isVisible)
+
+        ball.step(cursor: SIMD2(100, 100), deltaTime: 1.0 / 60.0, scale: scale)
+        XCTAssertTrue(ball.isVisible)
+        XCTAssertEqual(ball.position.x, 100 + offset.x, accuracy: 0.5)
+        XCTAssertEqual(ball.position.y, 100 + offset.y, accuracy: 0.5)
+
+        // Pointer jumps right: the ball runs after it, rolls forward, and settles at the offset.
+        let cursor = SIMD2<Float>(700, 100)
+        var maxSpeed: Float = 0
+        for _ in 0..<180 {
+            ball.step(cursor: cursor, deltaTime: 1.0 / 60.0, scale: scale)
+            maxSpeed = max(maxSpeed, simd_length(ball.velocity))
+        }
+        XCTAssertLessThanOrEqual(maxSpeed, CursorSnowballState.maxSpeedPoints * scale + 0.01)
+        XCTAssertEqual(ball.position.x, cursor.x + offset.x, accuracy: 1)
+        XCTAssertEqual(ball.position.y, cursor.y + offset.y, accuracy: 1)
+        XCTAssertLessThan(simd_length(ball.velocity), 5)
+        XCTAssertEqual(ball.visibility, 1, accuracy: 0.0001)
+    }
+
+    func testSnowballRollsInTravelDirection() {
+        var ball = CursorSnowballState()
+        ball.step(cursor: SIMD2(100, 100), deltaTime: 1.0 / 60.0, scale: 1)
+        let start = ball.rollAngle
+        for _ in 0..<5 { ball.step(cursor: SIMD2(400, 100), deltaTime: 1.0 / 60.0, scale: 1) }
+        XCTAssertGreaterThan(ball.rollAngle, start)
+        XCTAssertGreaterThan(ball.squash(scale: 1), 0)
+    }
+
+    func testSnowballCalmMotionDoesNotOvershoot() {
+        var ball = CursorSnowballState()
+        ball.step(cursor: SIMD2(0, 0), deltaTime: 1.0 / 60.0, scale: 1, motionScale: 0.5)
+        let targetX = 500 + CursorSnowballState.restOffsetPoints.x
+        var furthest: Float = 0
+        for _ in 0..<240 {
+            ball.step(cursor: SIMD2(500, 0), deltaTime: 1.0 / 60.0, scale: 1, motionScale: 0.5)
+            furthest = max(furthest, ball.position.x)
+        }
+        XCTAssertLessThanOrEqual(furthest, targetX + 0.5)
+    }
+
+    func testSnowballFadesWhenPointerLeavesDisplayAndReappearsAtPointer() {
+        var ball = CursorSnowballState()
+        ball.step(cursor: SIMD2(50, 50), deltaTime: 1.0 / 60.0, scale: 1)
+        for _ in 0..<30 { ball.step(cursor: SIMD2(50, 50), deltaTime: 1.0 / 60.0, scale: 1) }
+        for _ in 0..<30 { ball.step(cursor: nil, deltaTime: 1.0 / 60.0, scale: 1) }
+        XCTAssertFalse(ball.isVisible)
+
+        ball.step(cursor: SIMD2(900, 600), deltaTime: 1.0 / 60.0, scale: 1)
+        XCTAssertTrue(ball.isVisible)
+        XCTAssertEqual(ball.position.x, 900 + CursorSnowballState.restOffsetPoints.x, accuracy: 0.5)
+    }
+
+    func testSnowballHandlesZeroAndHugeFrameTimes() {
+        var ball = CursorSnowballState()
+        ball.step(cursor: SIMD2(10, 10), deltaTime: 0, scale: 2)
+        XCTAssertFalse(ball.isVisible)
+        ball.step(cursor: SIMD2(10, 10), deltaTime: 1.0 / 60.0, scale: 2)
+        ball.step(cursor: SIMD2(3000, 2000), deltaTime: 5, scale: 2)
+        XCTAssertTrue(ball.position.x.isFinite && ball.position.y.isFinite)
+        XCTAssertTrue(ball.rollAngle.isFinite)
+    }
+
+    @MainActor
+    func testSnowballSettingDefaultsOnAndPersists() {
+        let suiteName = "com.alisnow.tests.\(UUID().uuidString)"
+        guard let defaults = UserDefaults(suiteName: suiteName) else {
+            return XCTFail("Could not create isolated UserDefaults suite")
+        }
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let settings = AppSettings(defaults: defaults, syncLaunchAtLogin: false)
+        XCTAssertTrue(settings.cursorSnowballEnabled)
+        settings.cursorSnowballEnabled = false
+        XCTAssertFalse(AppSettings(defaults: defaults, syncLaunchAtLogin: false).cursorSnowballEnabled)
+        settings.resetDefaults()
+        XCTAssertTrue(settings.cursorSnowballEnabled)
     }
 }

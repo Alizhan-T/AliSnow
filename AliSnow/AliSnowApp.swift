@@ -614,6 +614,7 @@ final class SnowOverlayManager: ObservableObject {
             renderer.motionScale = Float(effectiveComfort.motionScale)
             renderer.allowLightning = effectiveComfort.allowLightning
             renderer.autoSantaEnabled = settings.autoSantaEnabled
+            renderer.cursorSnowballEnabled = settings.cursorSnowballEnabled
             renderer.readingFocusStrength = settings.readingFocusEnabled ? 1.0 : 0.0
             renderer.intensityMultiplier = effectiveComfort.intensityMultiplier
             renderer.intensity = settings.intensity
