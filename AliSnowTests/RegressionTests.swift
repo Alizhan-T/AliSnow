@@ -1,4 +1,5 @@
 import Metal
+import simd
 import XCTest
 @testable import AliSnow
 
@@ -189,5 +190,151 @@ final class RegressionTests: XCTestCase {
                 XCTAssertGreaterThan(caps[stride + x], 98_000)
             }
         }
+    }
+
+    // MARK: - Cursor Snowflake
+
+    func testSnowflakeUniformsMatchShaderLayout() {
+        // float4 x3 (48) + float2 x3 (24) + float x6 (24) = 96 bytes, already a multiple of
+        // the 16-byte alignment, exactly like the Metal struct.
+        XCTAssertEqual(MemoryLayout<SnowflakeUniforms>.stride, 96)
+        XCTAssertEqual(MemoryLayout<SnowflakeUniforms>.offset(of: \.viewportSize), 48)
+        XCTAssertEqual(MemoryLayout<SnowflakeUniforms>.offset(of: \.radius), 72)
+        XCTAssertEqual(MemoryLayout<SnowflakeUniforms>.offset(of: \.seed), 92)
+    }
+
+    func testSnowflakeAppearsNextToPointerAndFollowsIt() {
+        var flake = CursorSnowflakeState()
+        let scale: Float = 2
+        let offset = CursorSnowflakeState.restOffsetPoints * scale
+        XCTAssertFalse(flake.isVisible)
+
+        flake.step(cursor: SIMD2(100, 100), deltaTime: 1.0 / 60.0, scale: scale)
+        XCTAssertTrue(flake.isVisible)
+        XCTAssertEqual(flake.position.x, 100 + offset.x, accuracy: 0.5)
+        XCTAssertEqual(flake.position.y, 100 + offset.y, accuracy: 0.5)
+
+        // Pointer jumps right: the flake flies after it and settles at the offset.
+        let cursor = SIMD2<Float>(700, 100)
+        var maxSpeed: Float = 0
+        for _ in 0..<180 {
+            flake.step(cursor: cursor, deltaTime: 1.0 / 60.0, scale: scale)
+            maxSpeed = max(maxSpeed, simd_length(flake.velocity))
+        }
+        XCTAssertLessThanOrEqual(maxSpeed, CursorSnowflakeState.maxSpeedPoints * scale + 0.01)
+        XCTAssertEqual(flake.position.x, cursor.x + offset.x, accuracy: 1)
+        XCTAssertEqual(flake.position.y, cursor.y + offset.y, accuracy: 1)
+        XCTAssertLessThan(simd_length(flake.velocity), 5)
+        XCTAssertEqual(flake.visibility, 1, accuracy: 0.0001)
+    }
+
+    func testSnowflakeLeansIntoMotionAndSpins() {
+        let normal = SIMD3<Float>(0, 0, 1)
+
+        // Calm motion has no idle wobble, so the lean shows only the direction of travel.
+        var right = CursorSnowflakeState()
+        right.step(cursor: SIMD2(100, 100), deltaTime: 1.0 / 60.0, scale: 1, motionScale: 0.5)
+        for _ in 0..<10 { right.step(cursor: SIMD2(700, 100), deltaTime: 1.0 / 60.0, scale: 1, motionScale: 0.5) }
+        let leanRight = right.orientation.act(normal)
+        XCTAssertGreaterThan(leanRight.x, 0.05)
+        XCTAssertEqual(leanRight.y, 0, accuracy: 0.001)
+        XCTAssertLessThanOrEqual(simd_length(right.tilt), CursorSnowflakeState.maxTilt + 0.001)
+
+        var down = CursorSnowflakeState()
+        down.step(cursor: SIMD2(100, 100), deltaTime: 1.0 / 60.0, scale: 1, motionScale: 0.5)
+        for _ in 0..<10 { down.step(cursor: SIMD2(100, 700), deltaTime: 1.0 / 60.0, scale: 1, motionScale: 0.5) }
+        let leanDown = down.orientation.act(normal)
+        XCTAssertGreaterThan(leanDown.y, 0.05)
+        XCTAssertEqual(leanDown.x, 0, accuracy: 0.001)
+
+        // At rest it keeps slowly spinning and the rotation stays a pure rotation.
+        var idle = CursorSnowflakeState()
+        idle.step(cursor: SIMD2(300, 300), deltaTime: 1.0 / 60.0, scale: 2)
+        let startSpin = idle.spin
+        for _ in 0..<30 { idle.step(cursor: SIMD2(300, 300), deltaTime: 1.0 / 60.0, scale: 2) }
+        XCTAssertNotEqual(idle.spin, startSpin)
+        for i in 0..<2000 {
+            idle.step(cursor: SIMD2(Float(i % 2) * 900, 300), deltaTime: 1.0 / 60.0, scale: 2)
+        }
+        XCTAssertEqual(simd_length(idle.orientation.vector), 1, accuracy: 0.0001)
+        let u = idle.uniforms(viewportSize: SIMD2(1000, 800), scale: 2, contrastSoftness: 0, time: 0)
+        XCTAssertEqual(simd_length(SIMD3(u.bodyFromView0.x, u.bodyFromView0.y, u.bodyFromView0.z)), 1, accuracy: 0.001)
+        XCTAssertLessThanOrEqual(simd_length(idle.tilt), CursorSnowflakeState.maxTilt + 0.3)
+    }
+
+    func testSnowflakeShedsDustOnlyWhileFlyingFast() {
+        var flake = CursorSnowflakeState()
+        flake.step(cursor: SIMD2(100, 100), deltaTime: 1.0 / 60.0, scale: 2)
+        XCTAssertEqual(flake.dustToShed(deltaTime: 1.0 / 60.0, scale: 2), 0, "A resting flake sheds nothing")
+
+        var dust = 0
+        for _ in 0..<20 {
+            flake.step(cursor: SIMD2(1500, 100), deltaTime: 1.0 / 60.0, scale: 2)
+            dust += flake.dustToShed(deltaTime: 1.0 / 60.0, scale: 2)
+        }
+        XCTAssertGreaterThan(dust, 3)
+        XCTAssertLessThanOrEqual(dust, 20 * 4)
+        // Dust drifts off behind the flake (it flies right, so to its left).
+        XCTAssertLessThan(flake.dustOrigin(scale: 2).x, flake.position.x)
+
+        var calm = CursorSnowflakeState()
+        calm.step(cursor: SIMD2(100, 100), deltaTime: 1.0 / 60.0, scale: 2, motionScale: 0.5)
+        var calmDust = 0
+        for _ in 0..<20 {
+            calm.step(cursor: SIMD2(1500, 100), deltaTime: 1.0 / 60.0, scale: 2, motionScale: 0.5)
+            calmDust += calm.dustToShed(deltaTime: 1.0 / 60.0, scale: 2, motionScale: 0.5)
+        }
+        XCTAssertEqual(calmDust, 0, "Calm motion keeps the screen still")
+        XCTAssertEqual(calm.bobOffset(scale: 2, motionScale: 0.5), .zero)
+    }
+
+    func testSnowflakeCalmMotionDoesNotOvershoot() {
+        var flake = CursorSnowflakeState()
+        flake.step(cursor: SIMD2(0, 0), deltaTime: 1.0 / 60.0, scale: 1, motionScale: 0.5)
+        let targetX = 500 + CursorSnowflakeState.restOffsetPoints.x
+        var furthest: Float = 0
+        for _ in 0..<240 {
+            flake.step(cursor: SIMD2(500, 0), deltaTime: 1.0 / 60.0, scale: 1, motionScale: 0.5)
+            furthest = max(furthest, flake.position.x)
+        }
+        XCTAssertLessThanOrEqual(furthest, targetX + 0.5)
+    }
+
+    func testSnowflakeFadesWhenPointerLeavesDisplayAndReappearsAtPointer() {
+        var flake = CursorSnowflakeState()
+        flake.step(cursor: SIMD2(50, 50), deltaTime: 1.0 / 60.0, scale: 1)
+        for _ in 0..<30 { flake.step(cursor: SIMD2(50, 50), deltaTime: 1.0 / 60.0, scale: 1) }
+        for _ in 0..<30 { flake.step(cursor: nil, deltaTime: 1.0 / 60.0, scale: 1) }
+        XCTAssertFalse(flake.isVisible)
+
+        flake.step(cursor: SIMD2(900, 600), deltaTime: 1.0 / 60.0, scale: 1)
+        XCTAssertTrue(flake.isVisible)
+        XCTAssertEqual(flake.position.x, 900 + CursorSnowflakeState.restOffsetPoints.x, accuracy: 0.5)
+    }
+
+    func testSnowflakeHandlesZeroAndHugeFrameTimes() {
+        var flake = CursorSnowflakeState()
+        flake.step(cursor: SIMD2(10, 10), deltaTime: 0, scale: 2)
+        XCTAssertFalse(flake.isVisible)
+        flake.step(cursor: SIMD2(10, 10), deltaTime: 1.0 / 60.0, scale: 2)
+        flake.step(cursor: SIMD2(3000, 2000), deltaTime: 5, scale: 2)
+        XCTAssertTrue(flake.position.x.isFinite && flake.position.y.isFinite)
+        XCTAssertTrue(flake.orientation.vector.x.isFinite && flake.orientation.vector.w.isFinite)
+    }
+
+    @MainActor
+    func testSnowflakeSettingDefaultsOnAndPersists() {
+        let suiteName = "com.alisnow.tests.\(UUID().uuidString)"
+        guard let defaults = UserDefaults(suiteName: suiteName) else {
+            return XCTFail("Could not create isolated UserDefaults suite")
+        }
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let settings = AppSettings(defaults: defaults, syncLaunchAtLogin: false)
+        XCTAssertTrue(settings.cursorSnowflakeEnabled)
+        settings.cursorSnowflakeEnabled = false
+        XCTAssertFalse(AppSettings(defaults: defaults, syncLaunchAtLogin: false).cursorSnowflakeEnabled)
+        settings.resetDefaults()
+        XCTAssertTrue(settings.cursorSnowflakeEnabled)
     }
 }

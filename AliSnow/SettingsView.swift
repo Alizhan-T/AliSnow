@@ -182,6 +182,13 @@ struct SettingsView: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, alignment: .leading)
+
+                Toggle("Snowflake Follows Cursor", isOn: $settings.cursorSnowflakeEnabled)
+                    .accessibilityIdentifier("cursorSnowflake")
+                Text("A sparkling ice-crystal snowflake floats after your pointer in Snow and Blizzard modes.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
             }
 
             HStack {
