@@ -84,9 +84,16 @@ struct SettingsView: View {
         .background(.ultraThinMaterial)
         .preferredColorScheme(.dark)
         .onAppear {
-            accessibilityGranted = DesktopObstacleScanner.isAccessibilityTrusted
-            settings.refreshLaunchAtLoginStatus()
+            refreshSystemPermissions()
         }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            refreshSystemPermissions()
+        }
+    }
+
+    private func refreshSystemPermissions() {
+        accessibilityGranted = DesktopObstacleScanner.isAccessibilityTrusted
+        settings.refreshLaunchAtLoginStatus()
     }
 
     private var generalSection: some View {

@@ -141,4 +141,15 @@ enum OverlayActivityPolicy {
             && !inputs.displayAsleep
             && !inputs.sessionInactive
     }
+
+    /// Returns true when the lightweight fullscreen watcher should run because the regular obstacle
+    /// timer is inactive while at least one display is rendering or suppressed by borderless fullscreen.
+    static func shouldPollFullscreen(
+        backgroundAllowed: Bool,
+        hasObstacleTimer: Bool,
+        renderingActive: Bool,
+        hasFullscreenDisplays: Bool
+    ) -> Bool {
+        backgroundAllowed && !hasObstacleTimer && (renderingActive || hasFullscreenDisplays)
+    }
 }

@@ -40,6 +40,11 @@ struct CursorSnowflakeState {
     /// Dust grains per second at full speed.
     static let maxDustPerSecond: Float = 40
 
+    /// Below this motion scale (e.g. macOS Reduce Motion) the flake switches to calm motion:
+    /// no spring overshoot, idle wobble, vertical bob, or shed dust. Normal Eye Comfort keeps
+    /// `motionScale >= 0.75`, so default settings keep the full snowflake animation.
+    static let calmMotionThreshold: Float = 0.70
+
     private(set) var position: SIMD2<Float> = .zero
     private(set) var velocity: SIMD2<Float> = .zero
     /// Rotation around the view axis, radians.
@@ -70,19 +75,20 @@ struct CursorSnowflakeState {
     ///   - cursor: Pointer position on this display in pixels, or nil when the pointer is elsewhere.
     ///   - deltaTime: Frame time in seconds.
     ///   - scale: Backing scale factor (points → pixels).
-    ///   - motionScale: Below 1 when Reduce Motion or comfort mode asks for calmer motion;
-    ///     removes the overshoot, the idle wobble and most of the spin.
+    ///   - motionScale: Below `calmMotionThreshold` (e.g. Reduce Motion) removes overshoot,
+    ///     idle wobble, vertical bob, snow dust and most of the spin.
     mutating func step(cursor: SIMD2<Float>?, deltaTime: Float, scale: Float, motionScale: Float = 1) {
         let dt = min(max(deltaTime, 0), 1.0 / 20.0)
         guard dt > 0 else { return }
         let s = max(scale, 1)
-        let calm = motionScale < 0.99
+        let clampedMotion = min(max(motionScale, 0.25), 1)
+        let calm = clampedMotion < Self.calmMotionThreshold
 
         guard let cursor else {
             // Pointer left this display: drift to a stop while fading out.
             velocity *= exp(-5 * dt)
             position += velocity * dt
-            turn(deltaTime: dt, scale: s, calm: calm)
+            turn(deltaTime: dt, scale: s, motionScale: clampedMotion, calm: calm)
             visibility = max(0, visibility - dt * 4)
             return
         }
@@ -112,15 +118,15 @@ struct CursorSnowflakeState {
             position += velocity * half
         }
 
-        turn(deltaTime: dt, scale: s, calm: calm)
+        turn(deltaTime: dt, scale: s, motionScale: clampedMotion, calm: calm)
     }
 
-    private mutating func turn(deltaTime dt: Float, scale s: Float, calm: Bool) {
+    private mutating func turn(deltaTime dt: Float, scale s: Float, motionScale: Float, calm: Bool) {
         age += dt
         let speedPoints = velocity / s
 
         // Slow idle spin, faster when flying sideways (like a leaf catching air).
-        let spinRate: Float = calm ? 0.12 : 0.45 + speedPoints.x / 520
+        let spinRate: Float = calm ? 0.12 : (0.45 + speedPoints.x / 520) * motionScale
         spin = (spin + spinRate * dt).truncatingRemainder(dividingBy: 2 * .pi)
 
         // Lean into the motion, plus a gentle floating wobble at rest.
@@ -128,7 +134,7 @@ struct CursorSnowflakeState {
         let lean = simd_length(targetTilt)
         if lean > Self.maxTilt { targetTilt *= Self.maxTilt / lean }
         if !calm {
-            targetTilt += SIMD2<Float>(sin(age * 0.9), cos(age * 0.7)) * 0.22
+            targetTilt += SIMD2<Float>(sin(age * 0.9), cos(age * 0.7)) * (0.22 * motionScale)
         }
         tilt += (targetTilt - tilt) * min(1, dt * 6)
     }
@@ -146,14 +152,16 @@ struct CursorSnowflakeState {
 
     /// Small up-and-down float applied when drawing (not to the physics), in pixels.
     func bobOffset(scale: Float, motionScale: Float = 1) -> SIMD2<Float> {
-        guard motionScale >= 0.99 else { return .zero }
-        return SIMD2<Float>(0, sin(age * 1.7) * 2.5 * max(scale, 1))
+        let clampedMotion = min(max(motionScale, 0.25), 1)
+        guard clampedMotion >= Self.calmMotionThreshold else { return .zero }
+        return SIMD2<Float>(0, sin(age * 1.7) * 2.5 * max(scale, 1) * clampedMotion)
     }
 
     /// How many dust grains the flake sheds this frame. Fractions carry over between frames,
     /// so the rate does not depend on the frame rate.
     mutating func dustToShed(deltaTime: Float, scale: Float, motionScale: Float = 1) -> Int {
-        guard isVisible, motionScale >= 0.99 else {
+        let clampedMotion = min(max(motionScale, 0.25), 1)
+        guard isVisible, clampedMotion >= Self.calmMotionThreshold else {
             dustAccumulator = 0
             return 0
         }
@@ -164,7 +172,7 @@ struct CursorSnowflakeState {
             return 0
         }
         let t = min(1, (speed - threshold) / (Self.maxSpeedPoints * 0.5 - threshold))
-        dustAccumulator += Self.maxDustPerSecond * t * min(max(deltaTime, 0), 1.0 / 20.0)
+        dustAccumulator += Self.maxDustPerSecond * t * clampedMotion * min(max(deltaTime, 0), 1.0 / 20.0)
         let count = Int(dustAccumulator)
         dustAccumulator -= Float(count)
         return min(count, 4)

@@ -299,6 +299,29 @@ final class AliSnowLogicTests: XCTestCase {
         XCTAssertTrue(OverlayActivityPolicy.shouldRunBackgroundWork(occluded))
     }
 
+    func testFullscreenPollingPolicyCoversFirefliesWithoutWakingIdleOverlays() {
+        // Paused / locked / asleep -> never poll
+        XCTAssertFalse(OverlayActivityPolicy.shouldPollFullscreen(
+            backgroundAllowed: false, hasObstacleTimer: false, renderingActive: false, hasFullscreenDisplays: false
+        ))
+        // Occluded by native Fullscreen Space -> OS occlusion notifications wake us, no timer needed
+        XCTAssertFalse(OverlayActivityPolicy.shouldPollFullscreen(
+            backgroundAllowed: true, hasObstacleTimer: false, renderingActive: false, hasFullscreenDisplays: false
+        ))
+        // Regular obstacle scan timer already checks fullscreen -> avoid duplicate timer
+        XCTAssertFalse(OverlayActivityPolicy.shouldPollFullscreen(
+            backgroundAllowed: true, hasObstacleTimer: true, renderingActive: true, hasFullscreenDisplays: false
+        ))
+        // Actively rendering with obstacle scanning disabled (e.g. Fireflies + Reading Focus off) -> watch for borderless fullscreen
+        XCTAssertTrue(OverlayActivityPolicy.shouldPollFullscreen(
+            backgroundAllowed: true, hasObstacleTimer: false, renderingActive: true, hasFullscreenDisplays: false
+        ))
+        // Already suppressed by borderless fullscreen -> watch for exit
+        XCTAssertTrue(OverlayActivityPolicy.shouldPollFullscreen(
+            backgroundAllowed: true, hasObstacleTimer: false, renderingActive: false, hasFullscreenDisplays: true
+        ))
+    }
+
     func testFullscreenWindowDetectionDistinguishesMaximizedAndFinder() {
         let screen = CGRect(x: 0, y: 0, width: 1440, height: 900)
 

@@ -230,7 +230,7 @@ final class SnowOverlayManager: ObservableObject {
             .receive(on: RunLoop.main)
             .sink { [weak self] _ in
                 self?.isSessionInactive = false
-                self?.applySettings()
+                self?.applySettings(refreshEnvironment: true)
                 self?.triggerObstacleScanNow()
             }
             .store(in: &cancellables)
@@ -426,8 +426,14 @@ final class SnowOverlayManager: ObservableObject {
             comfortTimer = nil
         }
 
-        // When a borderless fullscreen app suppresses a display on a Desktop space, check periodically so exiting fullscreen resumes snow
-        if !fullscreenDisplays.isEmpty && idleObstacleTimer == nil {
+        // When the regular obstacle timer is off (e.g. Fireflies without Reading Focus, or while a borderless
+        // fullscreen app already suppresses rendering), keep a lightweight check so entering and exiting fullscreen pauses/resumes snow.
+        if OverlayActivityPolicy.shouldPollFullscreen(
+            backgroundAllowed: backgroundAllowed,
+            hasObstacleTimer: idleObstacleTimer != nil,
+            renderingActive: renderingActive,
+            hasFullscreenDisplays: !fullscreenDisplays.isEmpty
+        ) {
             if fullscreenCheckTimer == nil {
                 let timer = Timer.scheduledTimer(withTimeInterval: 2.5, repeats: true) { [weak self] _ in
                     Task { @MainActor [weak self] in
@@ -862,7 +868,7 @@ final class StatusBarController: NSObject, NSPopoverDelegate, NSWindowDelegate {
             rootView: SettingsView(settings: settings, overlayManager: overlayManager)
         )
         let window = NSWindow(contentViewController: hostingController)
-        window.title = "AliSnow Settings"
+        window.title = String(localized: "AliSnow Settings")
         window.styleMask = [.titled, .closable, .fullSizeContentView]
         window.titleVisibility = .hidden
         window.titlebarAppearsTransparent = true

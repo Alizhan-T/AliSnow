@@ -288,6 +288,48 @@ final class RegressionTests: XCTestCase {
         XCTAssertEqual(calm.bobOffset(scale: 2, motionScale: 0.5), .zero)
     }
 
+    func testSnowflakeRemainsLivelyUnderDefaultEyeComfortAndCalmsForReduceMotion() {
+        let daytime = ComfortEnvironment(hourOfDay: 14, displayBrightness: 0.8, reduceMotion: false, lowPowerMode: false)
+        let defaultComfort = ComfortPolicy.evaluate(
+            comfortModeEnabled: true,
+            userEyeComfort: 0.35,
+            autoComfortEnabled: true,
+            environment: daytime
+        )
+        let defaultMotion = Float(defaultComfort.motionScale)
+        XCTAssertGreaterThanOrEqual(defaultMotion, CursorSnowflakeState.calmMotionThreshold)
+
+        var defaultFlake = CursorSnowflakeState()
+        defaultFlake.step(cursor: SIMD2(100, 100), deltaTime: 1.0 / 60.0, scale: 2, motionScale: defaultMotion)
+        var dust = 0
+        for _ in 0..<20 {
+            defaultFlake.step(cursor: SIMD2(1500, 100), deltaTime: 1.0 / 60.0, scale: 2, motionScale: defaultMotion)
+            dust += defaultFlake.dustToShed(deltaTime: 1.0 / 60.0, scale: 2, motionScale: defaultMotion)
+        }
+        XCTAssertGreaterThan(dust, 0, "Default Eye Comfort should still shed snow dust while flying fast")
+        XCTAssertNotEqual(defaultFlake.bobOffset(scale: 2, motionScale: defaultMotion).y, 0)
+
+        let reduceMotionEnv = ComfortEnvironment(hourOfDay: 14, displayBrightness: 0.8, reduceMotion: true, lowPowerMode: false)
+        let reducedComfort = ComfortPolicy.evaluate(
+            comfortModeEnabled: false,
+            userEyeComfort: 0,
+            autoComfortEnabled: true,
+            environment: reduceMotionEnv
+        )
+        let reducedMotion = Float(reducedComfort.motionScale)
+        XCTAssertLessThan(reducedMotion, CursorSnowflakeState.calmMotionThreshold)
+
+        var reducedFlake = CursorSnowflakeState()
+        reducedFlake.step(cursor: SIMD2(100, 100), deltaTime: 1.0 / 60.0, scale: 2, motionScale: reducedMotion)
+        var reducedDust = 0
+        for _ in 0..<20 {
+            reducedFlake.step(cursor: SIMD2(1500, 100), deltaTime: 1.0 / 60.0, scale: 2, motionScale: reducedMotion)
+            reducedDust += reducedFlake.dustToShed(deltaTime: 1.0 / 60.0, scale: 2, motionScale: reducedMotion)
+        }
+        XCTAssertEqual(reducedDust, 0)
+        XCTAssertEqual(reducedFlake.bobOffset(scale: 2, motionScale: reducedMotion), .zero)
+    }
+
     func testSnowflakeCalmMotionDoesNotOvershoot() {
         var flake = CursorSnowflakeState()
         flake.step(cursor: SIMD2(0, 0), deltaTime: 1.0 / 60.0, scale: 1, motionScale: 0.5)
