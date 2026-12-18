@@ -1381,42 +1381,6 @@ struct SnowballVertexOut {
     float2 local; // Position relative to the ball center in radius units (y down)
 };
 
-static inline float snowballHash(float3 p) {
-    p = fract(p * float3(0.1031, 0.1030, 0.0973));
-    p += dot(p, p.yxz + 33.33);
-    return fract((p.x + p.y) * p.z);
-}
-
-static inline float snowballNoise(float3 p) {
-    float3 i = floor(p);
-    float3 f = fract(p);
-    float3 w = f * f * (3.0 - 2.0 * f);
-    float n000 = snowballHash(i);
-    float n100 = snowballHash(i + float3(1, 0, 0));
-    float n010 = snowballHash(i + float3(0, 1, 0));
-    float n110 = snowballHash(i + float3(1, 1, 0));
-    float n001 = snowballHash(i + float3(0, 0, 1));
-    float n101 = snowballHash(i + float3(1, 0, 1));
-    float n011 = snowballHash(i + float3(0, 1, 1));
-    float n111 = snowballHash(i + float3(1, 1, 1));
-    float x00 = mix(n000, n100, w.x);
-    float x10 = mix(n010, n110, w.x);
-    float x01 = mix(n001, n101, w.x);
-    float x11 = mix(n011, n111, w.x);
-    return mix(mix(x00, x10, w.y), mix(x01, x11, w.y), w.z);
-}
-
-static inline float snowballFbm(float3 p) {
-    float sum = 0.0;
-    float amp = 0.5;
-    for (int octave = 0; octave < 4; octave++) {
-        sum += snowballNoise(p) * amp;
-        p = p * 2.03 + float3(17.1, 9.2, 5.7);
-        amp *= 0.5;
-    }
-    return sum / 0.9375;
-}
-
 vertex SnowballVertexOut snowballVertex(
     constant SnowballUniforms &u [[buffer(0)]],
     uint vid [[vertex_id]]
@@ -1441,103 +1405,82 @@ vertex SnowballVertexOut snowballVertex(
     return out;
 }
 
+// Soft-edged ellipse mask, antialiased in screen space.
+static inline float snowballEllipse(float2 p, float2 center, float2 size) {
+    float e = length((p - center) / size);
+    float w = max(fwidth(e), 0.001);
+    return 1.0 - smoothstep(1.0 - w, 1.0 + w, e);
+}
+
 fragment float4 snowballFragment(
     SnowballVertexOut in [[stage_in]],
     constant SnowballUniforms &u [[buffer(0)]]
 ) {
     float2 p = in.local;
-    float3x3 bodyFromView = float3x3(u.bodyFromView0.xyz, u.bodyFromView1.xyz, u.bodyFromView2.xyz);
-    float3 seed3 = float3(u.seed, u.seed * 1.37, u.seed * 0.71);
 
-    // Stretch along the direction of travel, thinner across it.
+    // Cartoon squash & stretch along the direction of travel.
     float speed = length(u.velocity);
     float2 dir = speed > 0.001 ? u.velocity / speed : float2(1.0, 0.0);
     float2 perp = float2(-dir.y, dir.x);
     float stretch = 1.0 + 0.18 * u.squash;
     float2 q = dir * (dot(p, dir) / stretch) + perp * (dot(p, perp) * stretch);
 
-    // Lumpy hand-packed silhouette. Lumps live on the ball, so they turn as it rolls.
     float d = length(q);
-    float2 edgeDir = d > 0.0001 ? q / d : float2(1.0, 0.0);
-    float3 edgeBody = bodyFromView * float3(edgeDir, 0.0);
-    float lump = snowballFbm(edgeBody * 1.6 + seed3) - 0.5;
-    float crumb = snowballNoise(edgeBody * 6.0 + seed3 * 1.9) - 0.5;
-    float edgeRadius = 1.0 + lump * 0.17 + crumb * 0.06;
-    float de = d / edgeRadius;
-    float aa = max(fwidth(de), 0.001);
-    float ballA = 1.0 - smoothstep(1.0 - aa, 1.0 + aa, de);
+    float aa = max(fwidth(d), 0.001);
+    float ballA = 1.0 - smoothstep(1.0 - aa, 1.0 + aa, d);
 
-    // Contact shadow: soft halo plus a darker core right under the ball.
-    float2 sp = (p - float2(0.0, 1.0)) / float2(1.0, 0.28);
-    float2 spCore = (p - float2(0.0, 0.96)) / float2(0.55, 0.12);
-    float shadowA = (exp(-dot(sp, sp) * 2.0) * 0.16 + exp(-dot(spCore, spCore) * 2.5) * 0.20) * (1.0 - ballA);
+    // Soft oval shadow on the "ground" below the ball.
+    float2 sp = (p - float2(0.0, 1.03)) / float2(0.95, 0.22);
+    float shadowA = exp(-dot(sp, sp) * 2.2) * 0.25 * (1.0 - ballA);
 
     float3 color = float3(1.0);
     if (ballA > 0.0) {
-        float dc = min(de, 1.0);
+        float dc = min(d, 1.0);
         float z = sqrt(max(0.0, 1.0 - dc * dc));
-        float3 n = normalize(float3(q / edgeRadius, z));
-        float3 body = bodyFromView * n; // Point on the ball's own surface (moves with the roll)
+        float3 n = float3(q, z);
 
-        // Packed-snow relief: bump the normal with the gradient of the surface noise.
-        const float freq = 2.6;
-        const float eps = 0.07;
-        float h = snowballFbm(body * freq + seed3);
-        float hx = snowballFbm((body + float3(eps, 0.0, 0.0)) * freq + seed3);
-        float hy = snowballFbm((body + float3(0.0, eps, 0.0)) * freq + seed3);
-        float hz = snowballFbm((body + float3(0.0, 0.0, eps)) * freq + seed3);
-        float3 gradView = transpose(bodyFromView) * (float3(hx - h, hy - h, hz - h) / eps);
-        float3 nb = normalize(n - (gradView - dot(gradView, n) * n) * 0.11);
-
+        // Two-tone cel shading: crisp white body with a soft blue shadow crescent.
         float3 lightDir = normalize(float3(-0.45, -0.62, 0.64)); // From the top-left (y is down)
-        float ndl = dot(nb, lightDir);
-        float diffuse = clamp((ndl + 0.3) / 1.3, 0.0, 1.0); // Wrapped light: snow scatters into the shade
+        float ndl = dot(n, lightDir);
+        float bandWidth = max(fwidth(ndl), 0.01);
+        float lit = smoothstep(0.35 - bandWidth, 0.35 + bandWidth, ndl);
+        color = mix(float3(0.70, 0.82, 0.98), float3(0.98, 0.99, 1.0), lit);
 
-        // Crevices between packed clumps, and smoother icy patches.
-        float crevice = smoothstep(0.22, 0.62, h);
-        float icy = smoothstep(0.58, 0.74, snowballFbm(body * 1.2 + seed3 * 0.5 + 40.0));
-
-        float3 litColor = float3(1.0, 0.995, 0.975);
-        float3 shadeColor = float3(0.56, 0.67, 0.86);
-        color = mix(shadeColor, litColor, diffuse);
-        color *= mix(0.84, 1.0, crevice);
-        color = mix(color, color * float3(0.90, 0.95, 1.03), icy * 0.6);
-
-        // Light leaking through the snow near the shadow line.
-        float subsurface = exp(-ndl * ndl * 9.0) * 0.10;
-        color += float3(0.55, 0.72, 1.0) * subsurface;
-
-        // Fine grain speckles.
-        float grain = snowballNoise(body * 13.0 + seed3 * 2.3);
-        color *= 1.0 - 0.07 * smoothstep(0.70, 0.86, grain);
-
-        // Cool sky rim light around the edge.
-        float fresnel = pow(1.0 - z, 3.0);
-        color += float3(0.72, 0.84, 1.0) * fresnel * 0.20;
-
-        // Broad sheen plus a tight glint, sharper on icy patches.
-        float3 halfVec = normalize(lightDir + float3(0.0, 0.0, 1.0));
-        float ndh = clamp(dot(nb, halfVec), 0.0, 1.0);
-        color += pow(ndh, 8.0) * 0.06 + pow(ndh, mix(36.0, 90.0, icy)) * mix(0.45, 0.75, icy);
-
-        // Ice crystal sparkles: fixed to the ball, twinkling as it turns and over time.
-        float3 cellPos = body * 7.0 + seed3 * 3.0;
-        float3 cell = floor(cellPos);
-        float rnd = snowballHash(cell);
-        if (rnd > 0.86) {
-            float3 jitter = float3(snowballHash(cell + 11.0), snowballHash(cell + 23.0), snowballHash(cell + 37.0)) - 0.5;
-            float dist = length(fract(cellPos) - 0.5 - jitter * 0.6);
-            float twinkle = pow(0.5 + 0.5 * sin(u.time * (2.5 + rnd * 5.0) + rnd * 61.0), 6.0);
-            float sparkle = smoothstep(0.24, 0.0, dist) * twinkle * smoothstep(0.15, 0.6, diffuse);
-            color += float3(1.0, 0.98, 0.92) * sparkle * 1.1;
+        // A few pale snow spots painted on the ball, so you can see it roll.
+        float3x3 bodyFromView = float3x3(u.bodyFromView0.xyz, u.bodyFromView1.xyz, u.bodyFromView2.xyz);
+        float3 body = bodyFromView * n;
+        float a = u.seed;
+        float3 spots[4] = {
+            normalize(float3(cos(a), sin(a), 0.35)),
+            normalize(float3(cos(a + 2.3), 0.4, sin(a + 2.3))),
+            normalize(float3(-0.2, cos(a + 4.1), sin(a + 4.1))),
+            normalize(float3(sin(a + 1.1), -0.6, cos(a + 1.1)))
+        };
+        const float spotSizes[4] = { 0.955, 0.975, 0.965, 0.980 };
+        float spot = 0.0;
+        for (int i = 0; i < 4; i++) {
+            float c = dot(body, spots[i]);
+            float w = max(fwidth(c), 0.002);
+            spot = max(spot, smoothstep(spotSizes[i] - w, spotSizes[i] + w, c));
         }
+        color = mix(color, color * float3(0.86, 0.92, 1.0), spot * 0.55);
 
-        color = mix(min(color, float3(1.0)), float3(0.90, 0.92, 0.95), u.contrastSoftness * 0.3);
+        // Glossy cartoon highlight: a soft oval plus a tiny dot, fixed to the light.
+        float highlight = snowballEllipse(q, float2(-0.38, -0.42), float2(0.24, 0.14));
+        float glint = snowballEllipse(q, float2(-0.11, -0.59), float2(0.075, 0.075));
+        color += (highlight + glint) * 0.6;
+        color = min(color, float3(1.0));
+
+        // Thin blue outline keeps the ball readable on light and dark backgrounds.
+        float outline = smoothstep(0.90 - aa, 0.95, d);
+        color = mix(color, float3(0.45, 0.58, 0.82), outline);
+
+        color = mix(color, float3(0.90, 0.92, 0.95), u.contrastSoftness * 0.3);
     }
 
     float fade = clamp(u.visibility, 0.0, 1.0) * mix(1.0, 0.82, clamp(u.contrastSoftness, 0.0, 1.0));
     float4 ball = linearPremul(color, ballA * fade);
-    float4 shadow = linearPremul(float3(0.10, 0.13, 0.20), shadowA * fade);
+    float4 shadow = linearPremul(float3(0.05, 0.06, 0.10), shadowA * fade);
     float4 combined = ball + shadow * (1.0 - ball.a);
     if (combined.a < 0.003) discard_fragment();
     return combined;
