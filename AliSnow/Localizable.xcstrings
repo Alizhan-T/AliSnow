@@ -111,6 +111,17 @@
         }
       }
     },
+    "Allow AliSnow in System Settings → Login Items to finish turning this on.": {
+      "extractionState": "manual",
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Чтобы включить автозапуск, разрешите AliSnow в «Системные настройки → Объекты входа»."
+          }
+        }
+      }
+    },
     "Ambient": {
       "extractionState": "manual",
       "localizations": {
@@ -228,6 +239,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "Комфорт"
+          }
+        }
+      }
+    },
+    "Couldn’t change the login item: %@": {
+      "extractionState": "manual",
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Не удалось изменить автозапуск: %@"
           }
         }
       }
@@ -441,6 +463,17 @@
         }
       }
     },
+    "GitHub is limiting requests. Try again in an hour.": {
+      "extractionState": "manual",
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "GitHub временно ограничил запросы. Попробуйте через час."
+          }
+        }
+      }
+    },
     "Gust away all accumulated snowdrifts and surface caps": {
       "extractionState": "manual",
       "localizations": {
@@ -591,6 +624,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "Вкл."
+          }
+        }
+      }
+    },
+    "Open Login Items": {
+      "extractionState": "manual",
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Открыть объекты входа"
           }
         }
       }

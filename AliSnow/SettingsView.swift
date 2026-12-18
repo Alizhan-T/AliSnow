@@ -85,6 +85,7 @@ struct SettingsView: View {
         .preferredColorScheme(.dark)
         .onAppear {
             accessibilityGranted = DesktopObstacleScanner.isAccessibilityTrusted
+            settings.refreshLaunchAtLoginStatus()
         }
     }
 
@@ -101,6 +102,8 @@ struct SettingsView: View {
                             do {
                                 availableVersion = try await ReleaseChecker.check()
                                 updateStatus = availableVersion == nil ? String(localized: "You’re up to date.") : ""
+                            } catch ReleaseChecker.CheckError.rateLimited {
+                                updateStatus = String(localized: "GitHub is limiting requests. Try again in an hour.")
                             } catch {
                                 updateStatus = String(localized: "Couldn’t check for updates. Try again.")
                             }
@@ -114,6 +117,19 @@ struct SettingsView: View {
                     }
                 }
                 Toggle("Launch AliSnow at Login", isOn: $settings.launchAtLogin)
+                if settings.launchAtLoginNeedsApproval {
+                    HStack {
+                        Text("Allow AliSnow in System Settings → Login Items to finish turning this on.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        Button("Open Login Items") { settings.openLoginItemsSettings() }
+                    }
+                } else if let error = settings.launchAtLoginError {
+                    Text("Couldn’t change the login item: \(error)")
+                        .font(.caption)
+                        .foregroundStyle(.orange)
+                }
                 Divider().opacity(0.25)
                 Toggle("Render Above All Windows", isOn: $settings.overlayAboveWindows)
                 Text(

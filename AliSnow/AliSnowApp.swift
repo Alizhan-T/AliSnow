@@ -47,6 +47,13 @@ final class SnowOverlayManager: ObservableObject {
     private var lastDockCheck = -Double.infinity
     private var dragEventMonitor: Any?
     private var lastScanConfig: ScanConfigSnapshot?
+    /// Comfort inputs (hour, IOKit brightness, Reduce Motion, Low Power) are cached so that
+    /// slider drags and other settings changes never hit IOKit. Refreshed by the comfort timer,
+    /// by system notifications, or when the cache is older than `comfortEnvironmentMaxAge`.
+    private static let comfortEnvironmentMaxAge: TimeInterval = 30
+    private var cachedComfortEnvironment: ComfortEnvironment?
+    private var cachedComfortIncludesBrightness = false
+    private var lastComfortEnvironmentRefresh: TimeInterval = -.infinity
 
     private var isScreenLocked = false
     private var isDisplayAsleep = false
@@ -156,7 +163,7 @@ final class SnowOverlayManager: ObservableObject {
         NotificationCenter.default.publisher(for: .NSProcessInfoPowerStateDidChange)
             .receive(on: RunLoop.main)
             .sink { [weak self] _ in
-                self?.applySettings()
+                self?.applySettings(refreshEnvironment: true)
             }
             .store(in: &cancellables)
 
@@ -172,7 +179,7 @@ final class SnowOverlayManager: ObservableObject {
         workspaceNC.publisher(for: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification)
             .receive(on: RunLoop.main)
             .sink { [weak self] _ in
-                self?.applySettings()
+                self?.applySettings(refreshEnvironment: true)
             }
             .store(in: &cancellables)
 
@@ -189,7 +196,7 @@ final class SnowOverlayManager: ObservableObject {
             .receive(on: RunLoop.main)
             .sink { [weak self] _ in
                 self?.isDisplayAsleep = false
-                self?.applySettings()
+                self?.applySettings(refreshEnvironment: true)
                 self?.triggerObstacleScanNow()
             }
             .store(in: &cancellables)
@@ -206,7 +213,7 @@ final class SnowOverlayManager: ObservableObject {
             .receive(on: RunLoop.main)
             .sink { [weak self] _ in
                 self?.isDisplayAsleep = false
-                self?.applySettings()
+                self?.applySettings(refreshEnvironment: true)
                 self?.triggerObstacleScanNow()
             }
             .store(in: &cancellables)
@@ -247,7 +254,7 @@ final class SnowOverlayManager: ObservableObject {
         ) { [weak self] _ in
             Task { @MainActor [weak self] in
                 self?.isScreenLocked = false
-                self?.applySettings()
+                self?.applySettings(refreshEnvironment: true)
                 self?.triggerObstacleScanNow()
             }
         }
@@ -408,7 +415,7 @@ final class SnowOverlayManager: ObservableObject {
             if comfortTimer == nil {
                 let timer = Timer.scheduledTimer(withTimeInterval: 30.0, repeats: true) { [weak self] _ in
                     Task { @MainActor [weak self] in
-                        self?.applySettings()
+                        self?.applySettings(refreshEnvironment: true)
                     }
                 }
                 timer.tolerance = 10.0
@@ -551,10 +558,26 @@ final class SnowOverlayManager: ObservableObject {
         return NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.desktopIconWindow)) + 1)
     }
 
-    private func applySettings() {
+    private func comfortEnvironment(forceRefresh: Bool) -> ComfortEnvironment {
+        let includeBrightness = settings.autoComfortEnabled
+        let now = ProcessInfo.processInfo.systemUptime
+        if !forceRefresh,
+           let cached = cachedComfortEnvironment,
+           cachedComfortIncludesBrightness == includeBrightness,
+           now - lastComfortEnvironmentRefresh < Self.comfortEnvironmentMaxAge {
+            return cached
+        }
+        let env = ComfortPolicy.currentEnvironment(includeDisplayBrightness: includeBrightness)
+        cachedComfortEnvironment = env
+        cachedComfortIncludesBrightness = includeBrightness
+        lastComfortEnvironmentRefresh = now
+        return env
+    }
+
+    private func applySettings(refreshEnvironment: Bool = false) {
         syncTimersAndMonitors()
         let level = resolvedWindowLevel()
-        let env = ComfortPolicy.currentEnvironment(includeDisplayBrightness: settings.autoComfortEnabled)
+        let env = comfortEnvironment(forceRefresh: refreshEnvironment)
         let effectiveComfort = ComfortPolicy.evaluate(
             comfortModeEnabled: settings.comfortModeEnabled,
             userEyeComfort: settings.eyeComfort,
@@ -603,7 +626,8 @@ final class SnowOverlayManager: ObservableObject {
             }
         }
 
-        let nextParticleCount = overlaysByDisplay.values.first?.renderer.activeParticlesReadout ?? 0
+        // Every display uses the same settings; max() keeps the readout stable regardless of dictionary order.
+        let nextParticleCount = overlaysByDisplay.values.map { $0.renderer.activeParticlesReadout }.max() ?? 0
         if activeParticleCount != nextParticleCount {
             activeParticleCount = nextParticleCount
         }

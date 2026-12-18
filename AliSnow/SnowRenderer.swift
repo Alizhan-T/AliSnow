@@ -792,8 +792,7 @@ final class SnowRenderer: NSObject, MTKViewDelegate {
             ptr[i].splashTimer = 0
         }
         // Recalculate active particle count for mode (e.g. fireflies uses fewer, larger glowing orbs)
-        let currentIntensity = intensity
-        intensity = currentIntensity
+        recalculateActiveParticles()
     }
 
     func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) {
