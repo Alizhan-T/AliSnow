@@ -524,7 +524,7 @@ kernel void smoothAccumulation(
             float top = u.viewportSize.y - snowSurfaceHeight(x, smoothedBottom[id], s);
             val *= 1.0 - snowBrush(x * u.viewportSize.x, top, u.viewportSize.y, u);
         } else if (u.cursorEnabled > 0.5) {
-            float maxDriftPx = (mode == MODE_SNOW || mode == MODE_BLIZZARD) ? 54.0 * s : 24.0 * s;
+            float maxDriftPx = 24.0 * s;
             float binX = (float(id) + 0.5) / float(u.heightmapBins) * u.viewportSize.x;
             float surfaceY = u.viewportSize.y - max(val * maxDriftPx, 10.0 * s);
             float2 binPoint = float2(binX, surfaceY);
@@ -532,23 +532,15 @@ kernel void smoothAccumulation(
 
             float brushRadius = u.cursorRadius * 0.75;
             float segDist = length(binPoint - closest);
-            bool inBottomZone = min(u.mousePosition.y, u.prevMousePosition.y) > u.viewportSize.y - 160.0 * s
-                || max(u.mousePosition.y, u.prevMousePosition.y) > u.viewportSize.y - 160.0 * s;
+            bool inBottomZone = max(u.mousePosition.y, u.prevMousePosition.y) > u.viewportSize.y - 160.0 * s;
 
             if (inBottomZone && segDist < brushRadius) {
                 float brush = 1.0 - (segDist / brushRadius);
                 float moveSpeed = length(u.mousePosition - u.prevMousePosition) / max(dt, 0.001);
                 float activeSwipe = clamp(moveSpeed / (90.0 * s), 0.35, 2.5);
-                // Direct per-pass carving: 1 clean swipe visibly clears the snowdrift down to 0
+                // Direct per-pass carving: 1 clean swipe visibly clears the carpet down to 0
                 float carveAmount = min(val, brush * (0.42 + 0.48 * clamp(activeSwipe, 0.0, 1.5)));
                 val = max(0.0, val - carveAmount);
-
-                // Push a tactile displaced snow ridge slightly ahead of horizontal swipe
-                if (carveAmount > 0.015 && abs(u.mouseVelocity.x) > 120.0 * s) {
-                    int pushDir = (u.mouseVelocity.x > 0.0) ? 1 : -1;
-                    int pushBin = clamp(int(id) + pushDir * 4, 0, int(u.heightmapBins) - 1);
-                    atomic_fetch_add_explicit(&bottomHeightmap[pushBin], uint(carveAmount * 0.16 * FIXED_SCALE), memory_order_relaxed);
-                }
             }
         }
 

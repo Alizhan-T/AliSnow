@@ -204,6 +204,7 @@ final class SnowRenderer: NSObject, MTKViewDelegate {
     var windowTopsEnabled = true
     var windStrength: Float = 0.25
     private var isSnowMode: Bool { weatherMode == .snow || weatherMode == .blizzard }
+    private var supportsSolidDebris: Bool { weatherMode.supportsAccumulation && weatherMode.accumulationStyle != .splash }
     private var capStride: Int { isSnowMode ? Self.maxCapBins : 1 }
     private var cursorRadiusPoints: Float { isSnowMode ? 18 : 135 }
     var eyeComfort: Float = 0.35
@@ -534,7 +535,7 @@ final class SnowRenderer: NSObject, MTKViewDelegate {
                 smooth[index] = remaining
             }
             let released = total / Float(bins) * fraction
-            if released > 0.032 && weatherMode != .rain {
+            if released > 0.032 && supportsSolidDebris {
                 spawnWindowAvalanche(bounds: bounds, fullness: released, velocityImpulse: impulse, scale: scale, canRedeposit: true)
             }
         }
@@ -604,7 +605,7 @@ final class SnowRenderer: NSObject, MTKViewDelegate {
 
     /// Spawns directional powder spray & snow clumps along the continuous cursor swipe segment [prevMouse, mousePos].
     private func spawnCursorSweepDebris(prevMouse: SIMD2<Float>, mousePos: SIMD2<Float>, mouseVel: SIMD2<Float>, scale: Float) {
-        guard cursorInteractionEnabled && accumulationEnabled && weatherMode.supportsAccumulation && weatherMode != .rain else { return }
+        guard cursorInteractionEnabled && accumulationEnabled && supportsSolidDebris else { return }
         let stepDist = simd_length(mousePos - prevMouse)
         let speed = simd_length(mouseVel)
         guard stepDist > 2.0 * scale || speed > 40.0 * scale else { return }
@@ -773,7 +774,7 @@ final class SnowRenderer: NSObject, MTKViewDelegate {
 
     func clearAccumulation(animated: Bool = false) {
         finishSharedBufferWork()
-        if animated && isSnowing && viewportSize.x > 1 && weatherMode.supportsAccumulation && weatherMode != .rain {
+        if animated && isSnowing && viewportSize.x > 1 && supportsSolidDebris {
             let scale = Float(mtkView?.window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2.0)
             let smoothBottom = smoothedBottomBuffer.contents().bindMemory(to: Float.self, capacity: Self.heightmapBinCount)
             for bin in stride(from: 0, to: Self.heightmapBinCount, by: 4) {
@@ -867,6 +868,8 @@ final class SnowRenderer: NSObject, MTKViewDelegate {
 
         let boundsSize = view.bounds.size
         guard boundsSize.width > 1, boundsSize.height > 1 else { return }
+        cachedBoundsSize = boundsSize
+        cachedBackingScale = targetScale
         let backingSize = view.window != nil ? view.convertToBacking(boundsSize) : Self.nativePixelSize(boundsSize: boundsSize, backingScale: targetScale)
         let nativeSize = CGSize(width: max(1, round(backingSize.width)), height: max(1, round(backingSize.height)))
         if view.drawableSize != nativeSize {
@@ -896,6 +899,25 @@ final class SnowRenderer: NSObject, MTKViewDelegate {
         let dt = Float(min(max(now - lastFrameTime, 1.0 / 240.0), 1.0 / 20.0))
         lastFrameTime = now
 
+        // Keep drawable locked to native screen pixel dimensions BEFORE acquiring currentDrawable
+        // so the drawable texture and viewportSize match on display resize/scale-change frames.
+        let backingScaleCG = view.window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2.0
+        if isSnowing {
+            let currentBounds = view.bounds.size
+            if currentBounds.width > 1, currentBounds.height > 1,
+               currentBounds != cachedBoundsSize || backingScaleCG != cachedBackingScale {
+                cachedBoundsSize = currentBounds
+                cachedBackingScale = backingScaleCG
+                let expectedSize = Self.nativePixelSize(boundsSize: currentBounds, backingScale: backingScaleCG)
+                if view.drawableSize != expectedSize {
+                    view.layer?.contentsScale = backingScaleCG
+                    (view.layer as? CAMetalLayer)?.contentsScale = backingScaleCG
+                    view.drawableSize = expectedSize
+                    mtkView(view, drawableSizeWillChange: expectedSize)
+                }
+            }
+        }
+
         guard let drawable = view.currentDrawable,
               let renderPassDescriptor = view.currentRenderPassDescriptor,
               let commandBuffer = commandQueue.makeCommandBuffer()
@@ -917,21 +939,6 @@ final class SnowRenderer: NSObject, MTKViewDelegate {
                 onDidPauseAfterClear?()
             }
             return
-        }
-
-        // Keep drawable locked to native screen pixel dimensions (only touch CALayer when size/scale changes)
-        let backingScaleCG = view.window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2.0
-        let currentBounds = view.bounds.size
-        if currentBounds != cachedBoundsSize || backingScaleCG != cachedBackingScale {
-            cachedBoundsSize = currentBounds
-            cachedBackingScale = backingScaleCG
-            let expectedSize = Self.nativePixelSize(boundsSize: currentBounds, backingScale: backingScaleCG)
-            if view.drawableSize != expectedSize {
-                view.layer?.contentsScale = backingScaleCG
-                (view.layer as? CAMetalLayer)?.contentsScale = backingScaleCG
-                view.drawableSize = expectedSize
-                mtkView(view, drawableSizeWillChange: expectedSize)
-            }
         }
 
         let scale = Float(backingScaleCG)
@@ -986,7 +993,7 @@ final class SnowRenderer: NSObject, MTKViewDelegate {
         let runsAccumulation = accumulationEnabled && weatherMode.supportsAccumulation
 
         // Only scan the 256-bin bottom heightmap on CPU twice per second when Santa is idle
-        let allowAutoPlow = autoSantaEnabled && runsAccumulation && weatherMode != .rain
+        let allowAutoPlow = autoSantaEnabled && accumulationEnabled && supportsSolidDebris
         if allowAutoPlow && !santaState.isActive && (elapsedTime - lastPeakDriftCheckTime >= 0.5) {
             cachedPeakDrift = peakBottomDrift()
             lastPeakDriftCheckTime = elapsedTime
@@ -998,9 +1005,9 @@ final class SnowRenderer: NSObject, MTKViewDelegate {
             scale: scale,
             autoEnabled: allowAutoPlow,
             peakDrift: cachedPeakDrift,
-            supportsAccumulation: weatherMode.supportsAccumulation
+            supportsAccumulation: supportsSolidDebris
         )
-        if santaStep.isActive {
+        if santaStep.isActive && accumulationEnabled && supportsSolidDebris {
             spawnSantaPlowSpray(bladeX: santaStep.bladeX, direction: santaStep.direction, scale: scale)
         }
 

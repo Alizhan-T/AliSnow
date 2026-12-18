@@ -173,13 +173,14 @@ AliSnow/
 ├── WeatherPreset.swift          # 7 weather modes, palettes, defaults, persistent AppSettings
 ├── ComfortPolicy.swift          # Auto-Comfort & idle/lock/fullscreen suspension policies
 ├── HeightmapModel.swift         # Pure heightmap accumulation/diffusion/brush model
+├── CursorSnowflake.swift        # Sparkling ice-crystal snowflake cursor follower state & uniforms
 ├── SantaPlowController.swift    # Santa snowplow state machine & procedural CoreGraphics truck sprite
 ├── ReleaseChecker.swift         # On-demand GitHub Releases version check
 ├── MenuBarHUDView.swift         # Alcove-inspired dark glass Menu Bar HUD
 ├── SettingsView.swift           # Native macOS Settings window (General, Surfaces, Performance)
 ├── DesktopObstacleTracker.swift # Event-driven scanner, fullscreen detector, interpolator & avalanches
 ├── SnowRenderer.swift           # Metal pipelines, linear sRGB blending, debris physics & shader diagnostics
-├── SnowShaders.metal            # 15 GPU kernels/shaders (6-arm crystals, fluff, carving, debris & Santa)
+├── SnowShaders.metal            # 17 GPU kernels/shaders (6-arm crystals, fluff, carving, debris, Santa & cursor flake)
 └── Assets.xcassets              # Squircle macOS AppIcon & accent color
 AliSnowTests/
 ├── AliSnowLogicTests.swift      # Unit tests for settings, comfort, geometry, drifts & Santa
