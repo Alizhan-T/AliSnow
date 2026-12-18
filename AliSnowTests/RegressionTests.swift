@@ -195,11 +195,12 @@ final class RegressionTests: XCTestCase {
     // MARK: - Cursor Snowball
 
     func testSnowballUniformsMatchShaderLayout() {
-        // float4 x3 + float2 x3 + float x6 = 100 bytes, padded to 16-byte alignment like the Metal struct.
-        XCTAssertEqual(MemoryLayout<SnowballUniforms>.stride, 112)
+        // float4 x3 (48) + float2 x3 (24) + float x6 (24) = 96 bytes, already a multiple of
+        // the 16-byte alignment, exactly like the Metal struct.
+        XCTAssertEqual(MemoryLayout<SnowballUniforms>.stride, 96)
         XCTAssertEqual(MemoryLayout<SnowballUniforms>.offset(of: \.viewportSize), 48)
         XCTAssertEqual(MemoryLayout<SnowballUniforms>.offset(of: \.radius), 72)
-        XCTAssertEqual(MemoryLayout<SnowballUniforms>.offset(of: \.seed), 96)
+        XCTAssertEqual(MemoryLayout<SnowballUniforms>.offset(of: \.seed), 92)
     }
 
     func testSnowballAppearsNextToPointerAndChasesIt() {
