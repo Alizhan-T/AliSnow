@@ -218,8 +218,15 @@ final class AppSettings: ObservableObject {
         didSet { defaults.set(autoSantaEnabled, forKey: Keys.autoSantaEnabled) }
     }
     @Published var launchAtLogin: Bool {
-        didSet { updateLaunchAtLogin(launchAtLogin) }
+        didSet {
+            guard !isSyncingLaunchAtLogin, launchAtLogin != oldValue else { return }
+            updateLaunchAtLogin(launchAtLogin)
+        }
     }
+    /// True when macOS registered the login item but the user still has to allow it in System Settings → Login Items.
+    @Published private(set) var launchAtLoginNeedsApproval = false
+    @Published private(set) var launchAtLoginError: String?
+    private var isSyncingLaunchAtLogin = false
 
     init(defaults: UserDefaults = .standard, syncLaunchAtLogin: Bool = true) {
         self.defaults = defaults
@@ -240,7 +247,9 @@ final class AppSettings: ObservableObject {
         self.readingFocusEnabled = defaults.object(forKey: Keys.readingFocusEnabled) as? Bool ?? true
         self.autoComfortEnabled = defaults.object(forKey: Keys.autoComfortEnabled) as? Bool ?? true
         self.autoSantaEnabled = defaults.object(forKey: Keys.autoSantaEnabled) as? Bool ?? true
-        self.launchAtLogin = syncLaunchAtLogin ? (SMAppService.mainApp.status == .enabled) : false
+        let loginStatus = syncLaunchAtLogin ? SMAppService.mainApp.status : .notRegistered
+        self.launchAtLogin = loginStatus == .enabled || loginStatus == .requiresApproval
+        self.launchAtLoginNeedsApproval = loginStatus == .requiresApproval
     }
 
     func selectMode(_ mode: WeatherMode) {
@@ -286,19 +295,40 @@ final class AppSettings: ObservableObject {
         autoSantaEnabled = true
     }
 
+    /// Re-reads the real login item state, e.g. after the user changed it in System Settings.
+    func refreshLaunchAtLoginStatus() {
+        applyLaunchAtLoginStatus(SMAppService.mainApp.status)
+    }
+
+    func openLoginItemsSettings() {
+        SMAppService.openSystemSettingsLoginItems()
+    }
+
+    private func applyLaunchAtLoginStatus(_ status: SMAppService.Status) {
+        let registered = status == .enabled || status == .requiresApproval
+        let needsApproval = status == .requiresApproval
+        isSyncingLaunchAtLogin = true
+        if launchAtLogin != registered { launchAtLogin = registered }
+        isSyncingLaunchAtLogin = false
+        if launchAtLoginNeedsApproval != needsApproval { launchAtLoginNeedsApproval = needsApproval }
+    }
+
     private func updateLaunchAtLogin(_ enabled: Bool) {
+        let service = SMAppService.mainApp
         do {
             if enabled {
-                if SMAppService.mainApp.status != .enabled {
-                    try SMAppService.mainApp.register()
+                if service.status != .enabled {
+                    try service.register()
                 }
-            } else {
-                if SMAppService.mainApp.status == .enabled {
-                    try SMAppService.mainApp.unregister()
-                }
+            } else if service.status == .enabled || service.status == .requiresApproval {
+                try service.unregister()
             }
+            launchAtLoginError = nil
         } catch {
             NSLog("AliSnow: Launch at login update failed: \(error)")
+            launchAtLoginError = error.localizedDescription
         }
+        // The toggle always reflects what macOS actually did, not what was requested.
+        applyLaunchAtLoginStatus(service.status)
     }
 }

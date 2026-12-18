@@ -31,6 +31,16 @@ final class RegressionTests: XCTestCase {
         XCTAssertThrowsError(try ReleaseChecker.availableVersion(current: "1.0.0", latest: "v2..1"))
     }
 
+    func testPrereleaseBuildsCanCheckForUpdates() throws {
+        // Pre-release builds carry the suffix in CFBundleShortVersionString (see release.yml / build-dmg.sh).
+        XCTAssertEqual(try ReleaseChecker.availableVersion(current: "1.4.0-beta.1", latest: "v1.4.0"), "v1.4.0")
+        XCTAssertEqual(try ReleaseChecker.availableVersion(current: "1.3.3-rc.2", latest: "v1.4.0"), "v1.4.0")
+        XCTAssertNil(try ReleaseChecker.availableVersion(current: "1.4.0-beta.1", latest: "v1.3.3"))
+        XCTAssertNil(try ReleaseChecker.availableVersion(current: "1.4.0", latest: "v1.4.0-beta.2"))
+        XCTAssertNil(try ReleaseChecker.availableVersion(current: "1.4.0+build.7", latest: "v1.4.0"))
+        XCTAssertThrowsError(try ReleaseChecker.availableVersion(current: "1.4.0-", latest: "v1.4.0"))
+    }
+
     func testClipWindowSpanningTwoDisplays() {
         let display = CGRect(x: -800, y: 0, width: 800, height: 600)
         let window = CGRect(x: -80, y: 40, width: 260, height: 120)

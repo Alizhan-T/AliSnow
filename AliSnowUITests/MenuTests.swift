@@ -6,7 +6,7 @@ final class MenuTests: XCTestCase {
         continueAfterFailure = false
         let app = XCUIApplication()
         app.launch()
-        // SwiftUI exposes the status item under the weather symbol’s localized name.
+        // The AppKit NSStatusItem (StatusBarController) is exposed to XCUITest as a status item.
         let menu = app.descendants(matching: .statusItem).element
         XCTAssertTrue(menu.waitForExistence(timeout: 10), app.debugDescription)
         menu.click()

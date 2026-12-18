@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Settings changes and slider drags no longer query display brightness through IOKit; the comfort environment is cached and refreshed by the comfort timer and by power, accessibility, wake and unlock events.
+- **Check for Updates** works in pre-release builds (`1.4.0-beta.1`) and explains GitHub rate limits.
+- **Launch at Login** reflects the real login item state, asks for approval in System Settings when macOS requires it, and shows registration errors.
+- The particle readout no longer depends on display order.
+
 ## [1.3.3](https://github.com/Alizhan-T/AliSnow/releases/tag/v1.3.3) · 2026-11-30
 
 - Dramatically reduced CPU & idle overhead: replaced SwiftUI `MenuBarExtra` with a lightweight AppKit `NSStatusItem` + lazy `NSPopover`, lowered the overlay level below the Menu Bar, and ordered out hidden overlay windows (0.00% CPU / 20 MB RAM when paused; -39% CPU at 60 FPS, -51% CPU at 30 FPS on Apple M2).

@@ -3,7 +3,8 @@
 set -euo pipefail
 mode="${1:-active}"
 [[ "$mode" =~ ^(active|paused|eco)$ ]] || { echo "Use active, paused or eco"; exit 2; }
-pid="$(pgrep -x AliSnow | head -1)"
+pid="$(pgrep -x AliSnow | head -1 || true)"
+[[ -n "$pid" ]] || { echo "AliSnow is not running. Launch it first, then rerun this script." >&2; exit 1; }
 out="build/profiles/$mode-$(date +%Y%m%d-%H%M%S)"
 mkdir -p "$out"
 system_profiler SPHardwareDataType SPDisplaysDataType | sed '/Serial Number/d; /UUID/d; /UDID/d' > "$out/hardware.txt"

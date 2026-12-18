@@ -82,13 +82,13 @@ Designed to look sharp without fatiguing your eyes during long coding or reading
 
 ### Step 3 — Allow First Launch (Gatekeeper)
 
-Check the release notes for the signing status of your download. Version 1.3.2 is ad-hoc signed. If you trust this build, launch it once, open **System Settings → Privacy & Security**, and use **Open Anyway** for AliSnow. Developer ID builds can be notarized with the [release signing workflow](docs/distribution.md).
+Check the release notes for the signing status of your download: builds without a Developer ID are ad-hoc signed. If you trust this build, launch it once, open **System Settings → Privacy & Security**, and use **Open Anyway** for AliSnow. Developer ID builds can be notarized with the [release signing workflow](docs/distribution.md).
 
 ### Step 4 — Optional: Finder Desktop Folders
 Snow caps on **open application windows** and **bottom snowdrifts** work immediately with **zero permissions**. If you also want snow to rest on your **Finder desktop folders**, open **Menu Bar → Settings → Surfaces** and click **Request Permission** to enable Accessibility for AliSnow.
 
 ### Optional: Install via Personal Homebrew Tap
-See the [tap setup and installation guide](docs/homebrew-tap/README.md). The bundled cask includes the verified digest for version 1.3.2.
+See the [tap setup and installation guide](docs/homebrew-tap/README.md). The release workflow updates the public tap with the digest of each stable DMG; the cask copy in `docs/homebrew-tap` is a bootstrap snapshot.
 
 ---
 
@@ -128,11 +128,11 @@ Measured on **MacBook Air (Apple M2, 8 GB, macOS 27.2.1, Built-in Liquid Retina 
 
 ---
 
-## Settings and updates in the development version
+## Settings and Updates
 
 Snow and Blizzard use an 18-point cursor brush. Move the pointer through a drift or along a window or desktop folder to clear only the touched section. New installations start at 30 FPS. An explicitly saved frame rate is kept, and you can change it under **Settings → Performance**.
 
-AliSnow remembers the last intensity and wind for each weather mode. In Settings, use **Reset This Weather Preset** to restore its defaults. Choose **Check for Updates** to compare your installed version to the newest stable GitHub release. The menu and settings are available in English and Russian.
+AliSnow remembers the last intensity and wind for each weather mode. In Settings, use **Reset This Weather Preset** to restore its defaults. Choose **Check for Updates** to compare your installed version to the newest stable GitHub release (pre-release builds are offered the matching stable release). If **Launch at Login** needs your approval, Settings links straight to **System Settings → Login Items**. The menu and settings are available in English and Russian.
 
 ## Build from Source & Tests
 
@@ -182,12 +182,20 @@ AliSnow/
 ├── SnowShaders.metal            # 15 GPU kernels/shaders (6-arm crystals, fluff, carving, debris & Santa)
 └── Assets.xcassets              # Squircle macOS AppIcon & accent color
 AliSnowTests/
-└── AliSnowLogicTests.swift      # Unit tests for settings, comfort, geometry, drifts & Santa
+├── AliSnowLogicTests.swift      # Unit tests for settings, comfort, geometry, drifts & Santa
+└── RegressionTests.swift        # Regression tests (presets, release versions, shader kernels)
+AliSnowUITests/
+└── MenuTests.swift              # Menu bar → Settings UI smoke test
 docs/
 ├── images/                      # README hero banner, weather grid, app icon & Santa sprite
-└── homebrew-tap/                # Personal Homebrew Cask formula & tap guide
+├── homebrew-tap/                # Personal Homebrew Cask formula & tap guide
+├── distribution.md              # Developer ID signing & notarization setup
+└── performance.md               # Measurement method and results
 scripts/
-└── build-dmg.sh                 # Universal Release builder, ad-hoc signer & DMG packager
+├── build-dmg.sh                 # Universal Release builder, signer & DMG packager
+├── notarize-dmg.sh              # Notarizes and staples a Developer ID DMG
+├── profile-energy.sh            # CPU / energy sampling for a running build
+└── render-cask.py               # Renders the Homebrew cask for a published DMG
 ```
 
 ## Project resources
