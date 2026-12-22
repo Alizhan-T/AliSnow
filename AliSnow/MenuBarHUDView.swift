@@ -351,6 +351,8 @@ struct MenuBarHUDView: View {
                 )
             }
             .buttonStyle(.plain)
+            .disabled(!settings.weatherMode.supportsSantaPlow)
+            .opacity(settings.weatherMode.supportsSantaPlow ? 1.0 : 0.4)
             .help("Send Santa's snowplow truck across the bottom of the screen")
 
             Button {

@@ -77,6 +77,7 @@ final class SnowOverlayManager: ObservableObject {
     }
 
     func summonSanta() {
+        guard settings.weatherMode.supportsSantaPlow else { return }
         if !settings.isActive {
             settings.isActive = true
         }

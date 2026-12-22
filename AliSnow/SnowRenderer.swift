@@ -166,6 +166,9 @@ final class SnowRenderer: NSObject, MTKViewDelegate {
     var weatherMode: WeatherMode = .snow {
         didSet {
             if weatherMode != oldValue {
+                if !weatherMode.supportsSantaPlow {
+                    santaState.reset()
+                }
                 clearAccumulation()
                 resetSplashTimers()
             }
@@ -525,6 +528,7 @@ final class SnowRenderer: NSObject, MTKViewDelegate {
     }
 
     func summonSanta() {
+        guard weatherMode.supportsSantaPlow else { return }
         let scale = Float(mtkView?.window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2.0)
         santaState.summon(viewportWidth: viewportSize.x, scale: scale)
     }
@@ -1234,8 +1238,9 @@ final class SnowRenderer: NSObject, MTKViewDelegate {
 
         let runsAccumulation = accumulationEnabled && weatherMode.supportsAccumulation
 
-        // Only scan the 256-bin bottom heightmap on CPU twice per second when Santa is idle
-        let allowAutoPlow = autoSantaEnabled && accumulationEnabled && supportsSolidDebris
+        // Only scan the 256-bin bottom heightmap on CPU twice per second when Santa is idle in Snow/Blizzard
+        let supportsSanta = weatherMode.supportsSantaPlow
+        let allowAutoPlow = autoSantaEnabled && accumulationEnabled && supportsSanta
         if allowAutoPlow && !santaState.isActive && (elapsedTime - lastPeakDriftCheckTime >= 0.5) {
             cachedPeakDrift = peakBottomDrift()
             lastPeakDriftCheckTime = elapsedTime
@@ -1247,9 +1252,9 @@ final class SnowRenderer: NSObject, MTKViewDelegate {
             scale: scale,
             autoEnabled: allowAutoPlow,
             peakDrift: cachedPeakDrift,
-            supportsAccumulation: supportsSolidDebris
+            supportsAccumulation: supportsSanta
         )
-        if santaStep.isActive && accumulationEnabled && supportsSolidDebris {
+        if santaStep.isActive && accumulationEnabled && supportsSanta {
             spawnSantaPlowSpray(bladeX: santaStep.bladeX, direction: santaStep.direction, scale: scale)
         }
 
@@ -1286,7 +1291,7 @@ final class SnowRenderer: NSObject, MTKViewDelegate {
             readingFocusStrength: readingFocusStrength,
             motionScale: motionScale,
             contrastSoftness: contrastSoftness,
-            santaActive: santaStep.isActive ? 1.0 : 0.0,
+            santaActive: (santaStep.isActive && supportsSanta) ? 1.0 : 0.0,
             santaCenterX: santaState.centerX,
             santaDirection: santaStep.direction,
             windowTopsEnabled: windowTopsEnabled ? 1 : 0,
@@ -1405,7 +1410,7 @@ final class SnowRenderer: NSObject, MTKViewDelegate {
                 )
             }
 
-            if santaStep.isActive, let santaTex = santaTexture {
+            if santaStep.isActive && supportsSanta, let santaTex = santaTexture {
                 renderEncoder.setRenderPipelineState(santaPipeline)
                 renderEncoder.setVertexBytes(&uniforms, length: MemoryLayout<WeatherUniforms>.stride, index: 0)
                 renderEncoder.setFragmentTexture(santaTex, index: 0)

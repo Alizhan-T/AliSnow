@@ -142,6 +142,10 @@ enum WeatherMode: String, CaseIterable, Identifiable, Codable {
     var supportsAccumulation: Bool {
         accumulationStyle != .none
     }
+
+    var supportsSantaPlow: Bool {
+        self == .snow || self == .blizzard
+    }
 }
 
 @MainActor

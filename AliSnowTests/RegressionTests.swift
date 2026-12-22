@@ -59,6 +59,31 @@ final class RegressionTests: XCTestCase {
         XCTAssertLessThan(plow.bladeX(scale: 2), plow.centerX)
     }
 
+    func testSantaOnlyRunsInSnowAndBlizzardModesAndResetsCleanly() {
+        for mode in WeatherMode.allCases {
+            let expected = (mode == .snow || mode == .blizzard)
+            XCTAssertEqual(mode.supportsSantaPlow, expected, "Unexpected supportsSantaPlow for \(mode)")
+        }
+
+        var plow = SantaPlowState()
+        plow.summon(viewportWidth: 1200, scale: 2, direction: 1)
+        XCTAssertTrue(plow.isActive)
+        plow.reset()
+        XCTAssertFalse(plow.isActive)
+
+        // With supportsAccumulation == false (non-snow modes), auto-trigger must never dispatch Santa.
+        plow.cooldownRemaining = 0
+        let step = plow.step(
+            deltaTime: 1.0 / 30.0,
+            viewportWidth: 1200,
+            scale: 2,
+            autoEnabled: false,
+            peakDrift: 0.9,
+            supportsAccumulation: false
+        )
+        XCTAssertFalse(step.isActive)
+    }
+
     func testNightBoundariesAndMissingBrightness() {
         for (hour, night) in [(6, true), (7, false), (20, false), (21, true)] {
             let environment = ComfortEnvironment(hourOfDay: hour, displayBrightness: nil, reduceMotion: false, lowPowerMode: false)

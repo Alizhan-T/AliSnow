@@ -37,6 +37,12 @@ struct SantaPlowState: Equatable, Sendable {
         cooldownRemaining = 0
     }
 
+    mutating func reset() {
+        isActive = false
+        centerX = -200
+        cooldownRemaining = 12.0
+    }
+
     func bladeX(scale: Float) -> Float {
         centerX + direction * (Self.spriteWidthPoints * Self.bladeOffsetFraction * max(scale, 1.0))
     }

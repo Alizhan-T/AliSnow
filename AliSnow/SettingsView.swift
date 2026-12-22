@@ -295,6 +295,7 @@ struct SettingsView: View {
                 }
                 .buttonStyle(.bordered)
                 .controlSize(.small)
+                .disabled(!settings.weatherMode.supportsSantaPlow)
                 Button("Sweep All") {
                     overlayManager.clearAccumulation()
                 }
