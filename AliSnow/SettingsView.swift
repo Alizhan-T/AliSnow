@@ -192,7 +192,14 @@ struct SettingsView: View {
 
                 Toggle("Snowflake Follows Cursor", isOn: $settings.cursorSnowflakeEnabled)
                     .accessibilityIdentifier("cursorSnowflake")
-                Text("A sparkling ice-crystal snowflake floats after your pointer in Snow and Blizzard modes.")
+                Text("A sparkling ice-crystal snowflake and gentle snowfall trail follow your pointer in Snow and Blizzard modes.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+
+                Toggle("New Year Cursor Vibe", isOn: $settings.newYearCursorEnabled)
+                    .accessibilityIdentifier("newYearCursor")
+                Text("Adds a festive Santa hat, warm golden holiday glow, and twinkling sparkles around your cursor.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, alignment: .leading)

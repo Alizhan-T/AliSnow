@@ -1,3 +1,5 @@
+import CoreGraphics
+import Metal
 import simd
 
 /// Data the cursor snowflake shader needs. Layout must match `SnowflakeUniforms` in SnowShaders.metal.
@@ -208,5 +210,403 @@ struct CursorSnowflakeState {
             time: time,
             seed: seed
         )
+    }
+}
+
+/// Data the New Year festive cursor shader needs. Layout must match `FestiveCursorUniforms` in SnowShaders.metal.
+struct FestiveCursorUniforms {
+    var viewportSize: SIMD2<Float>
+    var pointer: SIMD2<Float>
+    var hatSize: SIMD2<Float>
+    var tiltAngle: Float
+    var visibility: Float
+    var time: Float
+    var contrastSoftness: Float
+    var backingScale: Float
+    var speedFactor: Float
+}
+
+/// Controls the New Year cursor overlay (Santa hat perched on the pointer + holiday glow)
+/// and continuous snow & festive sparkle emission directly from the pointer.
+struct FestiveCursorState {
+    static let hatWidthPoints: Float = 32
+    static let hatHeightPoints: Float = 32
+    static let maxTiltRadians: Float = 0.28
+    static let idleSnowRatePerSecond: Float = 13
+    static let maxMovingSnowRatePerSecond: Float = 62
+    static let idleSparkleRatePerSecond: Float = 3.5
+    static let maxMovingSparkleRatePerSecond: Float = 18
+
+    private(set) var pointer: SIMD2<Float> = .zero
+    private(set) var previousPointer: SIMD2<Float> = .zero
+    private(set) var hasPreviousPointer: Bool = false
+    private(set) var velocity: SIMD2<Float> = .zero
+    private(set) var tiltAngle: Float = 0
+    private(set) var visibility: Float = 0
+    private(set) var hatVisibility: Float = 0
+    private var snowAccumulator: Float = 0
+    private var sparkleAccumulator: Float = 0
+
+    var isVisible: Bool { visibility > 0.003 }
+    var isHatVisible: Bool { hatVisibility > 0.003 }
+
+    mutating func step(cursor: SIMD2<Float>?, showHat: Bool = true, deltaTime: Float, scale: Float, motionScale: Float = 1) {
+        let dt = min(max(deltaTime, 0), 1.0 / 20.0)
+        guard dt > 0 else { return }
+        let s = max(scale, 1)
+        let clampedMotion = min(max(motionScale, 0.25), 1)
+        let calm = clampedMotion < CursorSnowflakeState.calmMotionThreshold
+
+        guard let cursor else {
+            hasPreviousPointer = false
+            velocity *= exp(-8 * dt)
+            tiltAngle += (0 - tiltAngle) * min(1, dt * 8)
+            visibility = max(0, visibility - dt * 5)
+            hatVisibility = max(0, hatVisibility - dt * 5)
+            snowAccumulator = 0
+            sparkleAccumulator = 0
+            return
+        }
+
+        if !hasPreviousPointer || !isVisible {
+            previousPointer = cursor
+            pointer = cursor
+            hasPreviousPointer = true
+            velocity = .zero
+        } else {
+            previousPointer = pointer
+            pointer = cursor
+            let instantVel = (cursor - previousPointer) / max(dt, 0.001)
+            let speed = simd_length(instantVel)
+            let maxVel = 2200 * s
+            let clampedVel = speed > maxVel ? instantVel * (maxVel / speed) : instantVel
+            velocity += (clampedVel - velocity) * min(1, dt * 14)
+        }
+
+        visibility = min(1, visibility + dt * 6)
+        hatVisibility = showHat ? min(1, hatVisibility + dt * 6) : max(0, hatVisibility - dt * 6)
+
+        let targetTilt: Float
+        if calm {
+            targetTilt = 0
+        } else {
+            let vxPoints = velocity.x / s
+            targetTilt = max(-Self.maxTiltRadians, min(Self.maxTiltRadians, vxPoints / 950 * Self.maxTiltRadians))
+        }
+        tiltAngle += (targetTilt - tiltAngle) * min(1, dt * 10)
+    }
+
+    mutating func reset() {
+        hasPreviousPointer = false
+        velocity = .zero
+        tiltAngle = 0
+        visibility = 0
+        hatVisibility = 0
+        snowAccumulator = 0
+        sparkleAccumulator = 0
+    }
+
+    func speedFactor(scale: Float) -> Float {
+        min(1, simd_length(velocity) / (900 * max(scale, 1)))
+    }
+
+    /// Emits a gentle snow flurry even at rest and ramps into a rich snow ribbon as the cursor moves.
+    mutating func snowFlakesToEmit(deltaTime: Float, scale: Float, motionScale: Float = 1) -> Int {
+        let clampedMotion = min(max(motionScale, 0.25), 1)
+        guard isVisible, clampedMotion >= CursorSnowflakeState.calmMotionThreshold else {
+            snowAccumulator = 0
+            return 0
+        }
+        let dt = min(max(deltaTime, 0), 1.0 / 20.0)
+        guard dt > 0 else { return 0 }
+        let s = max(scale, 1)
+        let stepPoints = hasPreviousPointer ? simd_length(pointer - previousPointer) / s : 0
+        let speedNorm = max(speedFactor(scale: s), min(1, stepPoints / 42))
+        let rate = Self.idleSnowRatePerSecond + (Self.maxMovingSnowRatePerSecond - Self.idleSnowRatePerSecond) * speedNorm
+        snowAccumulator += rate * clampedMotion * dt
+        let count = Int(snowAccumulator)
+        snowAccumulator -= Float(count)
+        return min(count, 8)
+    }
+
+    /// Emits warm golden/holiday twinkle sparkles along the New Year cursor.
+    mutating func festiveSparklesToEmit(deltaTime: Float, scale: Float, motionScale: Float = 1) -> Int {
+        let clampedMotion = min(max(motionScale, 0.25), 1)
+        guard isVisible, clampedMotion >= CursorSnowflakeState.calmMotionThreshold else {
+            sparkleAccumulator = 0
+            return 0
+        }
+        let dt = min(max(deltaTime, 0), 1.0 / 20.0)
+        guard dt > 0 else { return 0 }
+        let speedNorm = speedFactor(scale: scale)
+        let rate = Self.idleSparkleRatePerSecond + (Self.maxMovingSparkleRatePerSecond - Self.idleSparkleRatePerSecond) * speedNorm
+        sparkleAccumulator += rate * clampedMotion * dt
+        let count = Int(sparkleAccumulator)
+        sparkleAccumulator -= Float(count)
+        return min(count, 4)
+    }
+
+    func uniforms(
+        viewportSize: SIMD2<Float>,
+        scale: Float,
+        contrastSoftness: Float,
+        time: Float
+    ) -> FestiveCursorUniforms {
+        let s = max(scale, 1)
+        return FestiveCursorUniforms(
+            viewportSize: viewportSize,
+            pointer: pointer,
+            hatSize: SIMD2<Float>(Self.hatWidthPoints * s, Self.hatHeightPoints * s),
+            tiltAngle: tiltAngle,
+            visibility: hatVisibility,
+            time: time,
+            contrastSoftness: contrastSoftness,
+            backingScale: s,
+            speedFactor: speedFactor(scale: s)
+        )
+    }
+}
+
+enum FestiveCursorSprite {
+    static func makeTexture(device: MTLDevice) -> MTLTexture? {
+        guard let cgImage = renderSantaHatImage(size: 256) else {
+            return nil
+        }
+
+        let width = cgImage.width
+        let height = cgImage.height
+        let bytesPerRow = width * 4
+        var rawBytes = [UInt8](repeating: 0, count: bytesPerRow * height)
+
+        let cs = CGColorSpaceCreateDeviceRGB()
+        guard let ctx = CGContext(
+            data: &rawBytes,
+            width: width,
+            height: height,
+            bitsPerComponent: 8,
+            bytesPerRow: bytesPerRow,
+            space: cs,
+            bitmapInfo: CGBitmapInfo.byteOrder32Little.rawValue | CGImageAlphaInfo.premultipliedFirst.rawValue
+        ) else {
+            return nil
+        }
+
+        ctx.draw(cgImage, in: CGRect(x: 0, y: 0, width: width, height: height))
+
+        let descriptor = MTLTextureDescriptor.texture2DDescriptor(
+            pixelFormat: .bgra8Unorm_srgb,
+            width: width,
+            height: height,
+            mipmapped: false
+        )
+        descriptor.usage = [.shaderRead]
+        guard let texture = device.makeTexture(descriptor: descriptor) else {
+            return nil
+        }
+        texture.replace(
+            region: MTLRegionMake2D(0, 0, width, height),
+            mipmapLevel: 0,
+            withBytes: rawBytes,
+            bytesPerRow: bytesPerRow
+        )
+        return texture
+    }
+
+    /// Renders a crisp festive Santa hat with velvet red cap, fluffy fur trim, emerald holly sprig, and pom-pom.
+    static func renderSantaHatImage(size: Int = 256) -> CGImage? {
+        let cs = CGColorSpaceCreateDeviceRGB()
+        guard let ctx = CGContext(
+            data: nil,
+            width: size,
+            height: size,
+            bitsPerComponent: 8,
+            bytesPerRow: 0,
+            space: cs,
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ) else {
+            return nil
+        }
+
+        let scale = CGFloat(size) / 256.0
+        ctx.scaleBy(x: scale, y: scale)
+        ctx.setAllowsAntialiasing(true)
+        ctx.setShouldAntialias(true)
+        ctx.interpolationQuality = .high
+
+        // Subtle jaunty tilt so the hat sits naturally atop the angled macOS arrow cursor.
+        ctx.translateBy(x: 112, y: 116)
+        ctx.rotate(by: -0.14)
+        ctx.translateBy(x: -112, y: -116)
+
+        // 1. Soft contact shadow under the fur brim
+        ctx.saveGState()
+        ctx.setFillColor(CGColor(red: 0.04, green: 0.06, blue: 0.14, alpha: 0.24))
+        ctx.fillEllipse(in: CGRect(x: 26, y: 40, width: 158, height: 24))
+        ctx.restoreGState()
+
+        // 2. Velvet candy-red Santa cap body curving up and drooping to the right
+        let capPath = CGMutablePath()
+        capPath.move(to: CGPoint(x: 34, y: 74))
+        capPath.addCurve(
+            to: CGPoint(x: 120, y: 214),
+            control1: CGPoint(x: 34, y: 158),
+            control2: CGPoint(x: 72, y: 218)
+        )
+        capPath.addCurve(
+            to: CGPoint(x: 214, y: 138),
+            control1: CGPoint(x: 168, y: 210),
+            control2: CGPoint(x: 212, y: 184)
+        )
+        capPath.addQuadCurve(to: CGPoint(x: 196, y: 122), control: CGPoint(x: 212, y: 124))
+        capPath.addCurve(
+            to: CGPoint(x: 152, y: 154),
+            control1: CGPoint(x: 184, y: 146),
+            control2: CGPoint(x: 168, y: 160)
+        )
+        capPath.addCurve(
+            to: CGPoint(x: 174, y: 74),
+            control1: CGPoint(x: 164, y: 130),
+            control2: CGPoint(x: 176, y: 102)
+        )
+        capPath.closeSubpath()
+
+        ctx.saveGState()
+        ctx.addPath(capPath)
+        ctx.clip()
+        let redColors = [
+            CGColor(red: 0.99, green: 0.28, blue: 0.26, alpha: 1),
+            CGColor(red: 0.86, green: 0.10, blue: 0.15, alpha: 1),
+            CGColor(red: 0.56, green: 0.04, blue: 0.09, alpha: 1)
+        ] as CFArray
+        if let grad = CGGradient(colorsSpace: cs, colors: redColors, locations: [0.0, 0.56, 1.0]) {
+            ctx.drawLinearGradient(
+                grad,
+                start: CGPoint(x: 70, y: 216),
+                end: CGPoint(x: 178, y: 72),
+                options: [.drawsBeforeStartLocation, .drawsAfterEndLocation]
+            )
+        }
+        // Soft velvety radial sheen along the upper-left curve
+        let sheenColors = [
+            CGColor(red: 1.0, green: 0.90, blue: 0.86, alpha: 0.34),
+            CGColor(red: 1.0, green: 0.80, blue: 0.78, alpha: 0.0)
+        ] as CFArray
+        if let sheen = CGGradient(colorsSpace: cs, colors: sheenColors, locations: [0.0, 1.0]) {
+            ctx.drawRadialGradient(
+                sheen,
+                startCenter: CGPoint(x: 92, y: 178),
+                startRadius: 0,
+                endCenter: CGPoint(x: 102, y: 168),
+                endRadius: 68,
+                options: [.drawsBeforeStartLocation]
+            )
+        }
+        // Soft radial fold shadow beneath the drooping tail
+        let creaseColors = [
+            CGColor(red: 0.30, green: 0.01, blue: 0.04, alpha: 0.42),
+            CGColor(red: 0.30, green: 0.01, blue: 0.04, alpha: 0.0)
+        ] as CFArray
+        if let crease = CGGradient(colorsSpace: cs, colors: creaseColors, locations: [0.0, 1.0]) {
+            ctx.drawRadialGradient(
+                crease,
+                startCenter: CGPoint(x: 160, y: 140),
+                startRadius: 0,
+                endCenter: CGPoint(x: 152, y: 132),
+                endRadius: 42,
+                options: [.drawsBeforeStartLocation]
+            )
+        }
+        ctx.restoreGState()
+
+        ctx.addPath(capPath)
+        ctx.setStrokeColor(CGColor(red: 0.42, green: 0.03, blue: 0.07, alpha: 0.92))
+        ctx.setLineWidth(4.5)
+        ctx.setLineJoin(.round)
+        ctx.strokePath()
+
+        // 3. Fluffy snow-white pom-pom at the drooping right tip
+        let pomCenter = CGPoint(x: 210, y: 124)
+        let pomPath = CGMutablePath()
+        let pomBumps: [(CGFloat, CGFloat, CGFloat)] = [
+            (0, 0, 22), (-12, 8, 13), (12, 7, 13), (-11, -9, 13), (11, -9, 13), (0, 14, 12), (0, -14, 12)
+        ]
+        for (dx, dy, r) in pomBumps {
+            pomPath.addEllipse(in: CGRect(x: pomCenter.x + dx - r, y: pomCenter.y + dy - r, width: r * 2, height: r * 2))
+        }
+        // Soft cool rim stroke so the pom-pom stays crisp on bright white windows
+        ctx.saveGState()
+        ctx.setFillColor(CGColor(red: 0.62, green: 0.72, blue: 0.86, alpha: 0.88))
+        for (dx, dy, r) in pomBumps {
+            let sr = r + 3.2
+            ctx.fillEllipse(in: CGRect(x: pomCenter.x + dx - sr, y: pomCenter.y + dy - sr, width: sr * 2, height: sr * 2))
+        }
+        ctx.setFillColor(CGColor(red: 0.94, green: 0.97, blue: 1.0, alpha: 1))
+        ctx.addPath(pomPath)
+        ctx.fillPath()
+        ctx.setFillColor(CGColor(red: 1.0, green: 1.0, blue: 1.0, alpha: 0.96))
+        ctx.fillEllipse(in: CGRect(x: pomCenter.x - 16, y: pomCenter.y - 8, width: 28, height: 24))
+        ctx.restoreGState()
+
+        // 4. Fluffy white fur brim along the base
+        let brimPuffs: [(CGFloat, CGFloat, CGFloat, CGFloat)] = [
+            (40, 68, 24, 21),
+            (66, 72, 26, 23),
+            (96, 74, 28, 24),
+            (128, 74, 28, 24),
+            (156, 71, 25, 22),
+            (176, 66, 21, 19)
+        ]
+        ctx.saveGState()
+        // Outer soft frost-blue border for legibility on light backgrounds
+        ctx.setFillColor(CGColor(red: 0.60, green: 0.70, blue: 0.84, alpha: 0.90))
+        for (x, y, rx, ry) in brimPuffs {
+            ctx.fillEllipse(in: CGRect(x: x - rx - 3.2, y: y - ry - 3.2, width: (rx + 3.2) * 2, height: (ry + 3.2) * 2))
+        }
+        // Lower cool-white fur tone
+        ctx.setFillColor(CGColor(red: 0.89, green: 0.93, blue: 0.98, alpha: 1))
+        for (x, y, rx, ry) in brimPuffs {
+            ctx.fillEllipse(in: CGRect(x: x - rx, y: y - ry, width: rx * 2, height: ry * 2))
+        }
+        // Bright snowy top puffs
+        ctx.setFillColor(CGColor(red: 1.0, green: 1.0, blue: 1.0, alpha: 1))
+        for (x, y, rx, ry) in brimPuffs {
+            ctx.fillEllipse(in: CGRect(x: x - rx * 0.86, y: y - ry * 0.62 + 3.5, width: rx * 1.72, height: ry * 1.48))
+        }
+        ctx.restoreGState()
+
+        // 5. Festive holly leaves + golden/ruby berries tucked on the left brim
+        func drawHollyLeaf(origin: CGPoint, angle: CGFloat, length: CGFloat, width: CGFloat) {
+            ctx.saveGState()
+            ctx.translateBy(x: origin.x, y: origin.y)
+            ctx.rotate(by: angle)
+            let leaf = CGMutablePath()
+            leaf.move(to: .zero)
+            leaf.addQuadCurve(to: CGPoint(x: length, y: 0), control: CGPoint(x: length * 0.48, y: width))
+            leaf.addQuadCurve(to: .zero, control: CGPoint(x: length * 0.48, y: -width))
+            leaf.closeSubpath()
+            ctx.addPath(leaf)
+            ctx.setFillColor(CGColor(red: 0.10, green: 0.56, blue: 0.28, alpha: 1))
+            ctx.fillPath()
+            ctx.addPath(leaf)
+            ctx.setStrokeColor(CGColor(red: 0.05, green: 0.34, blue: 0.16, alpha: 0.95))
+            ctx.setLineWidth(2.4)
+            ctx.strokePath()
+            ctx.restoreGState()
+        }
+
+        drawHollyLeaf(origin: CGPoint(x: 62, y: 78), angle: 2.35, length: 34, width: 15)
+        drawHollyLeaf(origin: CGPoint(x: 64, y: 80), angle: 0.55, length: 32, width: 14)
+
+        let berries: [(CGFloat, CGFloat, CGFloat)] = [
+            (58, 78, 6.2), (69, 82, 6.0), (64, 71, 5.8)
+        ]
+        for (bx, by, br) in berries {
+            ctx.setFillColor(CGColor(red: 0.94, green: 0.14, blue: 0.18, alpha: 1))
+            ctx.fillEllipse(in: CGRect(x: bx - br, y: by - br, width: br * 2, height: br * 2))
+            ctx.setFillColor(CGColor(red: 1.0, green: 0.88, blue: 0.65, alpha: 0.9))
+            ctx.fillEllipse(in: CGRect(x: bx - br * 0.45, y: by + br * 0.1, width: br * 0.65, height: br * 0.65))
+        }
+
+        return ctx.makeImage()
     }
 }

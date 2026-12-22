@@ -26,7 +26,7 @@ struct SnowDebris {
     var rotation: Float
     var spinSpeed: Float
     var canRedeposit: Float
-    var pad: Float
+    var trailStyle: Float
 }
 
 struct WeatherUniforms {
@@ -98,10 +98,11 @@ final class SnowRenderer: NSObject, MTKViewDelegate {
     private static let heightmapBinCount = 256
     private static let maxObstacles = DesktopObstacleScanner.maxObstacles
     private nonisolated static let maxCapBins = 128
-    private static let maxDebrisCount = 1536
+    private static let maxDebrisCount = 2048
     /// Cache compiled shader library per GPU device so multi-display setups never recompile source redundantly.
     private static var cachedLibraryByDeviceID: [UInt64: (library: MTLLibrary, source: ShaderLoadSource)] = [:]
     private static var cachedSantaTextureByDeviceID: [UInt64: MTLTexture] = [:]
+    private static var cachedFestiveHatTextureByDeviceID: [UInt64: MTLTexture] = [:]
 
     let shaderLoadSource: ShaderLoadSource
 
@@ -117,7 +118,9 @@ final class SnowRenderer: NSObject, MTKViewDelegate {
     private let debrisPipeline: MTLRenderPipelineState
     private let santaPipeline: MTLRenderPipelineState
     private let snowflakePipeline: MTLRenderPipelineState
+    private let festiveCursorPipeline: MTLRenderPipelineState
     private let santaTexture: MTLTexture?
+    private let festiveHatTexture: MTLTexture?
 
     private let particleBuffer: MTLBuffer
     private let debrisBuffer: MTLBuffer
@@ -151,6 +154,7 @@ final class SnowRenderer: NSObject, MTKViewDelegate {
     private var currentEffectiveFPS: Int = AppSettings.defaultTargetFPS
     private var santaState = SantaPlowState()
     private var snowflake = CursorSnowflakeState()
+    private var festiveCursor = FestiveCursorState()
     private var lightningFlash: Float = 0
     private var nextLightningTime: Float = 5.0
     // Simulation buffers are shared and persist between frames. The CPU may touch them
@@ -174,6 +178,7 @@ final class SnowRenderer: NSObject, MTKViewDelegate {
             lastMousePosition = nil
             smoothedMouseVelocity = .zero
             snowflake.reset()
+            festiveCursor.reset()
             if isSnowing {
                 lastFrameTime = CACurrentMediaTime()
                 needsClearFrameBeforePause = false
@@ -222,6 +227,8 @@ final class SnowRenderer: NSObject, MTKViewDelegate {
             if !cursorSnowflakeEnabled { snowflake.reset() }
         }
     }
+    /// Festive New Year cursor charm (Santa hat, warm holiday glow & sparkling trail).
+    var newYearCursorEnabled: Bool = true
     var intensityMultiplier: Double = 1.0 {
         didSet { recalculateActiveParticles() }
     }
@@ -320,6 +327,8 @@ final class SnowRenderer: NSObject, MTKViewDelegate {
         let santaFrag = try Self.requireFunction("santaFragment", from: library)
         let snowflakeVert = try Self.requireFunction("cursorSnowflakeVertex", from: library)
         let snowflakeFrag = try Self.requireFunction("cursorSnowflakeFragment", from: library)
+        let festiveVert = try Self.requireFunction("festiveCursorVertex", from: library)
+        let festiveFrag = try Self.requireFunction("festiveCursorFragment", from: library)
 
         self.shaderLoadSource = loadSource
         self.device = device
@@ -371,6 +380,9 @@ final class SnowRenderer: NSObject, MTKViewDelegate {
             self.snowflakePipeline = try Self.makeAlphaBlendedPipeline(
                 device: device, vertex: snowflakeVert, fragment: snowflakeFrag, pixelFormat: mtkView.colorPixelFormat
             )
+            self.festiveCursorPipeline = try Self.makeAlphaBlendedPipeline(
+                device: device, vertex: festiveVert, fragment: festiveFrag, pixelFormat: mtkView.colorPixelFormat
+            )
         } catch {
             throw RendererInitError.pipelineFailed(error.localizedDescription)
         }
@@ -383,6 +395,16 @@ final class SnowRenderer: NSObject, MTKViewDelegate {
                 Self.cachedSantaTextureByDeviceID[device.registryID] = tex
             }
             self.santaTexture = tex
+        }
+
+        if let cachedHat = Self.cachedFestiveHatTextureByDeviceID[device.registryID] {
+            self.festiveHatTexture = cachedHat
+        } else {
+            let tex = FestiveCursorSprite.makeTexture(device: device)
+            if let tex {
+                Self.cachedFestiveHatTextureByDeviceID[device.registryID] = tex
+            }
+            self.festiveHatTexture = tex
         }
 
         let initialSize = Self.resolveInitialViewportSize(for: mtkView)
@@ -551,7 +573,8 @@ final class SnowRenderer: NSObject, MTKViewDelegate {
         velocity: SIMD2<Float>,
         sizePoints: Float,
         life: Float,
-        canRedeposit: Bool
+        canRedeposit: Bool,
+        trailStyle: Float = 0
     ) {
         let ptr = debrisBuffer.contents().bindMemory(to: SnowDebris.self, capacity: Self.maxDebrisCount)
         let idx = debrisWriteIndex % Self.maxDebrisCount
@@ -568,7 +591,7 @@ final class SnowRenderer: NSObject, MTKViewDelegate {
             rotation: Float.random(in: 0...(Float.pi * 2.0)),
             spinSpeed: Float.random(in: -5.5...5.5),
             canRedeposit: canRedeposit ? 1.0 : 0.0,
-            pad: 0
+            trailStyle: trailStyle
         )
     }
 
@@ -663,24 +686,88 @@ final class SnowRenderer: NSObject, MTKViewDelegate {
         }
     }
 
-    /// A little snow dust drifts off the trailing edge of the flying cursor snowflake.
+    /// Soft snowflakes drift off the trailing edge of the flying cursor snowflake.
     private func spawnSnowflakeDust(deltaTime dt: Float, scale: Float) {
         guard cursorSnowflakeEnabled && isSnowMode else { return }
         let count = snowflake.dustToShed(deltaTime: dt, scale: scale, motionScale: motionScale)
         guard count > 0 else { return }
         let origin = snowflake.dustOrigin(scale: scale)
-        let radius = CursorSnowflakeState.radiusPoints * scale * 0.5
+        let radius = CursorSnowflakeState.radiusPoints * scale * 0.55
         let velocity = snowflake.velocity
         for _ in 0..<count {
-            let jitter = SIMD2<Float>(Float.random(in: -0.45...0.45), Float.random(in: -0.25...0.25)) * radius
-            let kick = SIMD2<Float>(Float.random(in: -50...50), -Float.random(in: 10...80)) * scale
+            let jitter = SIMD2<Float>(Float.random(in: -0.55...0.55), Float.random(in: -0.35...0.35)) * radius
+            let kick = SIMD2<Float>(Float.random(in: -38...38), Float.random(in: -12...46)) * scale
             spawnDebris(
                 position: origin + jitter,
-                velocity: velocity * Float.random(in: 0.04...0.15) + kick,
-                sizePoints: Float.random(in: 0.8...1.8),
-                life: Float.random(in: 0.5...1.0),
-                canRedeposit: false
+                velocity: velocity * Float.random(in: 0.04...0.14) + kick,
+                sizePoints: Float.random(in: 1.4...2.8),
+                life: Float.random(in: 0.9...1.65),
+                canRedeposit: false,
+                trailStyle: 1.0
             )
+        }
+    }
+
+    /// Streams delicate snowflakes and festive New Year sparkles directly from the cursor pointer.
+    private func spawnCursorSnowAndSparkles(deltaTime dt: Float, scale: Float, emitSnow: Bool, emitSparkles: Bool) {
+        let start = festiveCursor.hasPreviousPointer ? festiveCursor.previousPointer : festiveCursor.pointer
+        let end = festiveCursor.pointer
+        let cursorVel = festiveCursor.velocity
+
+        if emitSnow {
+            let count = festiveCursor.snowFlakesToEmit(deltaTime: dt, scale: scale, motionScale: motionScale)
+            for i in 0..<count {
+                let t = count > 1 ? (Float(i) + Float.random(in: 0...1)) / Float(count) : Float.random(in: 0...1)
+                let spawnAroundCrystal = snowflake.isVisible && Float.random(in: 0...1) < 0.28
+                let basePos: SIMD2<Float>
+                if spawnAroundCrystal {
+                    basePos = snowflake.position + SIMD2<Float>(
+                        Float.random(in: -14...14),
+                        Float.random(in: -8...12)
+                    ) * scale
+                } else {
+                    basePos = start + (end - start) * t + SIMD2<Float>(
+                        Float.random(in: -8...14),
+                        Float.random(in: -4...14)
+                    ) * scale
+                }
+                let drift = SIMD2<Float>(
+                    Float.random(in: -34...34),
+                    Float.random(in: 18...72)
+                ) * scale
+                let vel = cursorVel * Float.random(in: 0.02...0.09) + drift
+                spawnDebris(
+                    position: basePos,
+                    velocity: vel,
+                    sizePoints: Float.random(in: 1.5...3.7),
+                    life: Float.random(in: 1.0...2.05),
+                    canRedeposit: false,
+                    trailStyle: 1.0
+                )
+            }
+        }
+
+        if emitSparkles {
+            let count = festiveCursor.festiveSparklesToEmit(deltaTime: dt, scale: scale, motionScale: motionScale)
+            for i in 0..<count {
+                let t = count > 1 ? Float(i) / Float(count) : Float.random(in: 0...1)
+                let basePos = start + (end - start) * t + SIMD2<Float>(
+                    Float.random(in: -4...20),
+                    Float.random(in: -14...10)
+                ) * scale
+                let drift = SIMD2<Float>(
+                    Float.random(in: -26...26),
+                    Float.random(in: -18...34)
+                ) * scale
+                spawnDebris(
+                    position: basePos,
+                    velocity: cursorVel * 0.05 + drift,
+                    sizePoints: Float.random(in: 1.5...3.1),
+                    life: Float.random(in: 0.55...1.15),
+                    canRedeposit: false,
+                    trailStyle: 2.0
+                )
+            }
         }
     }
 
@@ -1022,12 +1109,23 @@ final class SnowRenderer: NSObject, MTKViewDelegate {
 
         let scale = Float(backingScaleCG)
         let showsSnowflake = cursorSnowflakeEnabled && isSnowMode
-        let pointer = (cursorInteractionEnabled || showsSnowflake)
+        let showsFestiveCursor = newYearCursorEnabled
+        let showsCursorSnowShower = isSnowMode && (cursorSnowflakeEnabled || newYearCursorEnabled)
+        let pointer = (cursorInteractionEnabled || showsSnowflake || showsFestiveCursor)
             ? currentMousePositionInPixels(in: view, scale: scale)
             : nil
         if showsSnowflake || snowflake.isVisible {
             snowflake.step(
                 cursor: showsSnowflake ? pointer : nil,
+                deltaTime: dt,
+                scale: scale,
+                motionScale: motionScale
+            )
+        }
+        if showsFestiveCursor || showsCursorSnowShower || festiveCursor.isVisible || festiveCursor.isHatVisible {
+            festiveCursor.step(
+                cursor: (showsFestiveCursor || showsCursorSnowShower) ? pointer : nil,
+                showHat: showsFestiveCursor,
                 deltaTime: dt,
                 scale: scale,
                 motionScale: motionScale
@@ -1065,6 +1163,12 @@ final class SnowRenderer: NSObject, MTKViewDelegate {
         elapsedTime += dt
         stepAndUploadObstacles(deltaTime: dt)
         spawnSnowflakeDust(deltaTime: dt, scale: scale)
+        spawnCursorSnowAndSparkles(
+            deltaTime: dt,
+            scale: scale,
+            emitSnow: showsCursorSnowShower,
+            emitSparkles: showsFestiveCursor
+        )
         if cursorInteractionEnabled && simd_length_squared(mousePos - prevMouse) > 1.0 {
             spawnCursorSweepDebris(prevMouse: prevMouse, mousePos: mousePos, mouseVel: smoothedMouseVelocity, scale: scale)
         }
@@ -1261,6 +1365,20 @@ final class SnowRenderer: NSObject, MTKViewDelegate {
                 renderEncoder.setRenderPipelineState(snowflakePipeline)
                 renderEncoder.setVertexBytes(&snowflakeUniforms, length: MemoryLayout<SnowflakeUniforms>.stride, index: 0)
                 renderEncoder.setFragmentBytes(&snowflakeUniforms, length: MemoryLayout<SnowflakeUniforms>.stride, index: 0)
+                renderEncoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 6)
+            }
+
+            if festiveCursor.isHatVisible, let hatTex = festiveHatTexture {
+                var cursorUniforms = festiveCursor.uniforms(
+                    viewportSize: viewportSize,
+                    scale: scale,
+                    contrastSoftness: contrastSoftness,
+                    time: elapsedTime
+                )
+                renderEncoder.setRenderPipelineState(festiveCursorPipeline)
+                renderEncoder.setVertexBytes(&cursorUniforms, length: MemoryLayout<FestiveCursorUniforms>.stride, index: 0)
+                renderEncoder.setFragmentTexture(hatTex, index: 0)
+                renderEncoder.setFragmentBytes(&cursorUniforms, length: MemoryLayout<FestiveCursorUniforms>.stride, index: 0)
                 renderEncoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 6)
             }
             renderEncoder.endEncoding()

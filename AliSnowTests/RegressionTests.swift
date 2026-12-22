@@ -485,4 +485,130 @@ final class RegressionTests: XCTestCase {
             XCTAssertGreaterThan(smoothPtr[stride + i], 0.7, "Active window smoothed cap must remain")
         }
     }
+
+    // MARK: - Festive New Year Cursor & Cursor Snowfall
+
+    func testFestiveCursorUniformsMatchShaderLayout() {
+        // float2 x3 (24) + float x6 (24) = 48 bytes, 8-byte alignment, matching Metal struct.
+        XCTAssertEqual(MemoryLayout<FestiveCursorUniforms>.stride, 48)
+        XCTAssertEqual(MemoryLayout<FestiveCursorUniforms>.offset(of: \.pointer), 8)
+        XCTAssertEqual(MemoryLayout<FestiveCursorUniforms>.offset(of: \.hatSize), 16)
+        XCTAssertEqual(MemoryLayout<FestiveCursorUniforms>.offset(of: \.tiltAngle), 24)
+        XCTAssertEqual(MemoryLayout<FestiveCursorUniforms>.offset(of: \.speedFactor), 44)
+    }
+
+    @MainActor
+    func testFestiveCursorEmitsContinuousSnowTiltsRendersSpriteAndPersistsSetting() {
+        var cursor = FestiveCursorState()
+        cursor.step(cursor: SIMD2(400, 300), showHat: true, deltaTime: 1.0 / 60.0, scale: 2)
+        XCTAssertTrue(cursor.isVisible)
+        XCTAssertTrue(cursor.isHatVisible)
+
+        // Resting pointer still gently showers snowflakes & sparkles.
+        var idleSnow = 0
+        var idleSparkles = 0
+        for _ in 0..<60 {
+            cursor.step(cursor: SIMD2(400, 300), showHat: true, deltaTime: 1.0 / 60.0, scale: 2)
+            idleSnow += cursor.snowFlakesToEmit(deltaTime: 1.0 / 60.0, scale: 2)
+            idleSparkles += cursor.festiveSparklesToEmit(deltaTime: 1.0 / 60.0, scale: 2)
+        }
+        XCTAssertGreaterThan(idleSnow, 6, "Snow should gently fall from the cursor even when resting")
+        XCTAssertGreaterThan(idleSparkles, 1)
+
+        // Moving pointer ramps up snowfall and tilts the Santa hat into motion.
+        var movingSnow = 0
+        var x: Float = 400
+        for _ in 0..<60 {
+            x += 18
+            cursor.step(cursor: SIMD2(x, 300), showHat: true, deltaTime: 1.0 / 60.0, scale: 2)
+            movingSnow += cursor.snowFlakesToEmit(deltaTime: 1.0 / 60.0, scale: 2)
+        }
+        XCTAssertGreaterThan(movingSnow, idleSnow, "Moving cursor should emit a denser snow trail")
+        XCTAssertGreaterThan(cursor.tiltAngle, 0.05)
+        XCTAssertLessThanOrEqual(abs(cursor.tiltAngle), FestiveCursorState.maxTiltRadians + 0.001)
+
+        // Reduce Motion (calm) stops snow/sparkle emission and keeps hat tilt neutral.
+        var calm = FestiveCursorState()
+        calm.step(cursor: SIMD2(100, 100), showHat: true, deltaTime: 1.0 / 60.0, scale: 2, motionScale: 0.42)
+        var calmSnow = 0
+        for i in 1...30 {
+            calm.step(cursor: SIMD2(100 + Float(i) * 20, 100), showHat: true, deltaTime: 1.0 / 60.0, scale: 2, motionScale: 0.42)
+            calmSnow += calm.snowFlakesToEmit(deltaTime: 1.0 / 60.0, scale: 2, motionScale: 0.42)
+        }
+        XCTAssertEqual(calmSnow, 0)
+        XCTAssertEqual(calm.tiltAngle, 0, accuracy: 0.0001)
+
+        // Procedural Santa hat sprite renders at expected dimensions.
+        let hat = FestiveCursorSprite.renderSantaHatImage(size: 256)
+        XCTAssertNotNil(hat)
+        XCTAssertEqual(hat?.width, 256)
+        XCTAssertEqual(hat?.height, 256)
+
+        // AppSettings persistence for newYearCursorEnabled.
+        let suiteName = "com.alisnow.tests.\(UUID().uuidString)"
+        guard let defaults = UserDefaults(suiteName: suiteName) else {
+            return XCTFail("Could not create isolated UserDefaults suite")
+        }
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let settings = AppSettings(defaults: defaults, syncLaunchAtLogin: false)
+        XCTAssertTrue(settings.newYearCursorEnabled)
+        settings.newYearCursorEnabled = false
+        XCTAssertFalse(AppSettings(defaults: defaults, syncLaunchAtLogin: false).newYearCursorEnabled)
+        settings.resetDefaults()
+        XCTAssertTrue(settings.newYearCursorEnabled)
+    }
+
+    func testFestiveShadersCompileAndCursorSnowTrailFallsGently() throws {
+        guard let device = MTLCreateSystemDefaultDevice() else { throw XCTSkip("Metal device unavailable") }
+        let library = try shaderLibrary(on: device)
+        XCTAssertNotNil(library.makeFunction(name: "festiveCursorVertex"))
+        XCTAssertNotNil(library.makeFunction(name: "festiveCursorFragment"))
+
+        let debrisPipeline = try device.makeComputePipelineState(function: XCTUnwrap(library.makeFunction(name: "updateDebris")))
+        let queue = try XCTUnwrap(device.makeCommandQueue())
+
+        let clump = SnowDebris(
+            position: SIMD2(200, 100), velocity: .zero, size: 3, life: 1.5, maxLife: 1.5,
+            colorVariant: 0.5, rotation: 0, spinSpeed: 0, canRedeposit: 0, trailStyle: 0.0
+        )
+        let cursorFlake = SnowDebris(
+            position: SIMD2(400, 100), velocity: .zero, size: 3, life: 1.5, maxLife: 1.5,
+            colorVariant: 0.5, rotation: 0, spinSpeed: 0, canRedeposit: 0, trailStyle: 1.0
+        )
+        let debrisBuf = try XCTUnwrap(device.makeBuffer(
+            bytes: [clump, cursorFlake],
+            length: MemoryLayout<SnowDebris>.stride * 2,
+            options: .storageModeShared
+        ))
+        let dummyObs = try XCTUnwrap(device.makeBuffer(length: MemoryLayout<ObstacleRect>.stride, options: .storageModeShared))
+        let dummyFloor = try XCTUnwrap(device.makeBuffer(length: 4, options: .storageModeShared))
+        let dummyCap = try XCTUnwrap(device.makeBuffer(length: 4, options: .storageModeShared))
+        let dummySmooth = try XCTUnwrap(device.makeBuffer(length: 4, options: .storageModeShared))
+
+        var uniforms = WeatherUniforms(
+            viewportSize: .init(800, 600), mousePosition: .zero, prevMousePosition: .zero, mouseVelocity: .zero,
+            deltaTime: 1.0 / 30, time: 1, windStrength: 0, cursorRadius: 18, cursorEnabled: 0, backingScale: 1,
+            lightningFlash: 0, accumulationEnabled: 0, eyeComfort: 0, readingFocusStrength: 0, motionScale: 1,
+            contrastSoftness: 0, santaActive: 0, santaCenterX: 0, santaDirection: 1, windowTopsEnabled: 0,
+            debrisCount: 2, particleCount: 0, weatherMode: 0, obstacleCount: 0, heightmapBins: 1
+        )
+        let cmd = try XCTUnwrap(queue.makeCommandBuffer())
+        let enc = try XCTUnwrap(cmd.makeComputeCommandEncoder())
+        enc.setComputePipelineState(debrisPipeline)
+        enc.setBuffer(debrisBuf, offset: 0, index: 0)
+        enc.setBytes(&uniforms, length: MemoryLayout<WeatherUniforms>.stride, index: 1)
+        enc.setBuffer(dummyObs, offset: 0, index: 2)
+        enc.setBuffer(dummyFloor, offset: 0, index: 3)
+        enc.setBuffer(dummyCap, offset: 0, index: 4)
+        enc.setBuffer(dummySmooth, offset: 0, index: 5)
+        enc.dispatchThreads(MTLSize(width: 2, height: 1, depth: 1), threadsPerThreadgroup: MTLSize(width: 2, height: 1, depth: 1))
+        enc.endEncoding()
+        cmd.commit()
+        cmd.waitUntilCompleted()
+        XCTAssertNil(cmd.error)
+
+        let out = debrisBuf.contents().assumingMemoryBound(to: SnowDebris.self)
+        XCTAssertGreaterThan(out[0].velocity.y, out[1].velocity.y * 4.0, "Cursor snow trail should float gently compared to heavy clumps")
+        XCTAssertGreaterThan(out[1].velocity.y, 0, "Cursor snow trail should still drift downward")
+    }
 }
