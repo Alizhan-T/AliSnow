@@ -142,6 +142,24 @@ enum OverlayActivityPolicy {
             && !inputs.sessionInactive
     }
 
+    /// Returns true when the display/session cannot reliably deliver another display-link frame,
+    /// so the overlay should pause and order out immediately instead of waiting for a clear frame.
+    static func shouldSuspendImmediately(_ inputs: OverlayActivityInputs) -> Bool {
+        inputs.screenLocked || inputs.displayAsleep || inputs.sessionInactive
+    }
+
+    /// Returns true when an overlay that needs to be ordered out should pause and hide immediately
+    /// rather than waiting for `onDidPauseAfterClear` on a future `draw(in:)` tick.
+    static func shouldOrderOutImmediately(
+        inputs: OverlayActivityInputs,
+        orderOut: Bool,
+        rendererAlreadyPaused: Bool,
+        windowVisible: Bool
+    ) -> Bool {
+        guard orderOut && !shouldRender(inputs) else { return false }
+        return shouldSuspendImmediately(inputs) || rendererAlreadyPaused || !windowVisible
+    }
+
     /// Returns true when the lightweight fullscreen watcher should run because the regular obstacle
     /// timer is inactive while at least one display is rendering or suppressed by borderless fullscreen.
     static func shouldPollFullscreen(

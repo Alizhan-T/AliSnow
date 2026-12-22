@@ -4,7 +4,6 @@ struct MenuBarHUDView: View {
     @ObservedObject var settings: AppSettings
     @ObservedObject var overlayManager: SnowOverlayManager
     var onOpenSettings: (() -> Void)?
-    @Environment(\.openWindow) private var openWindow
 
     @State private var hoveredMode: WeatherMode?
 
@@ -415,7 +414,7 @@ struct MenuBarHUDView: View {
             HStack(spacing: 4) {
                 Image(systemName: "gauge.with.dots.needle.33percent")
                     .font(.system(size: 10))
-                Text("\(settings.targetFPS) FPS · \(overlayManager.trackedObstacleCount) ledges")
+                Text("\(overlayManager.effectiveFPS) FPS · \(overlayManager.trackedObstacleCount) ledges")
                     .font(.system(size: 10, weight: .medium, design: .rounded))
             }
             .foregroundStyle(.secondary)
@@ -457,11 +456,6 @@ struct MenuBarHUDView: View {
     }
 
     private func openSettingsWindow() {
-        if let onOpenSettings {
-            onOpenSettings()
-        } else {
-            NSApp.activate(ignoringOtherApps: true)
-            openWindow(id: "settings")
-        }
+        onOpenSettings?()
     }
 }

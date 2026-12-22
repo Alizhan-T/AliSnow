@@ -379,4 +379,110 @@ final class RegressionTests: XCTestCase {
         settings.resetDefaults()
         XCTAssertTrue(settings.cursorSnowflakeEnabled)
     }
+
+    func testFadingOutObstaclesIgnoreCollisionsAndClearCapsInCompiledKernels() throws {
+        guard let device = MTLCreateSystemDefaultDevice() else { throw XCTSkip("Metal device unavailable") }
+        let library = try shaderLibrary(on: device)
+        let updatePipeline = try device.makeComputePipelineState(function: XCTUnwrap(library.makeFunction(name: "updateWeather")))
+        let smoothPipeline = try device.makeComputePipelineState(function: XCTUnwrap(library.makeFunction(name: "smoothAccumulation")))
+        let queue = try XCTUnwrap(device.makeCommandQueue())
+
+        // 1. updateWeather must ignore obstacles whose weight has faded below 0.5.
+        let particle = WeatherParticle(
+            position: SIMD2<Float>(350, 99), velocity: SIMD2<Float>(0, 100),
+            size: 3, depth: 1, phase: 0, alpha: 1, rotation: 0, spinSpeed: 0,
+            colorVariant: 0, splashTimer: 0
+        )
+        var updateUniforms = WeatherUniforms(
+            viewportSize: .init(800, 600), mousePosition: .zero, prevMousePosition: .zero, mouseVelocity: .zero,
+            deltaTime: 1.0 / 60, time: 1, windStrength: 0, cursorRadius: 0, cursorEnabled: 0, backingScale: 1,
+            lightningFlash: 0, accumulationEnabled: 1, eyeComfort: 0, readingFocusStrength: 1, motionScale: 1,
+            contrastSoftness: 0, santaActive: 0, santaCenterX: 0, santaDirection: 1, windowTopsEnabled: 1,
+            debrisCount: 0, particleCount: 1, weatherMode: 0, obstacleCount: 1, heightmapBins: 1
+        )
+        var fadingObstacle = ObstacleRect(bounds: SIMD4<Float>(0, 100, 800, 300), kind: 0, weight: 0.35)
+        let particleBuf = try XCTUnwrap(device.makeBuffer(bytes: [particle], length: MemoryLayout<WeatherParticle>.stride, options: .storageModeShared))
+        let floorBuf = try XCTUnwrap(device.makeBuffer(length: 4, options: .storageModeShared))
+        let capBuf = try XCTUnwrap(device.makeBuffer(length: 4, options: .storageModeShared))
+        let smoothFloorBuf = try XCTUnwrap(device.makeBuffer(length: 4, options: .storageModeShared))
+        memset(floorBuf.contents(), 0, 4)
+        memset(capBuf.contents(), 0, 4)
+        memset(smoothFloorBuf.contents(), 0, 4)
+
+        let cmd1 = try XCTUnwrap(queue.makeCommandBuffer())
+        let enc1 = try XCTUnwrap(cmd1.makeComputeCommandEncoder())
+        enc1.setComputePipelineState(updatePipeline)
+        enc1.setBuffer(particleBuf, offset: 0, index: 0)
+        enc1.setBytes(&updateUniforms, length: MemoryLayout<WeatherUniforms>.stride, index: 1)
+        enc1.setBytes(&fadingObstacle, length: MemoryLayout<ObstacleRect>.stride, index: 2)
+        enc1.setBuffer(floorBuf, offset: 0, index: 3)
+        enc1.setBuffer(capBuf, offset: 0, index: 4)
+        enc1.setBuffer(smoothFloorBuf, offset: 0, index: 5)
+        let one = MTLSize(width: 1, height: 1, depth: 1)
+        enc1.dispatchThreads(one, threadsPerThreadgroup: one)
+        enc1.endEncoding()
+        cmd1.commit()
+        cmd1.waitUntilCompleted()
+        XCTAssertNil(cmd1.error)
+        XCTAssertEqual(capBuf.contents().load(as: UInt32.self), 0, "Fading-out window should not catch particles")
+
+        // 2. smoothAccumulation must zero caps for obstacles with weight < 0.5 while keeping active caps intact.
+        let bins = 4
+        let stride = 4
+        var smoothUniforms = WeatherUniforms(
+            viewportSize: .init(800, 600), mousePosition: .init(-1000, -1000), prevMousePosition: .init(-1000, -1000),
+            mouseVelocity: .zero, deltaTime: 1.0 / 60, time: 1, windStrength: 0, cursorRadius: 18, cursorEnabled: 0,
+            backingScale: 1, lightningFlash: 0, accumulationEnabled: 1, eyeComfort: 0, readingFocusStrength: 0,
+            motionScale: 1, contrastSoftness: 0, santaActive: 0, santaCenterX: 0, santaDirection: 1, windowTopsEnabled: 1,
+            debrisCount: 0, particleCount: 0, weatherMode: 0, obstacleCount: 2, heightmapBins: UInt32(bins),
+            capStride: UInt32(stride), capWorkWidth: UInt32(bins)
+        )
+        let obstacles = [
+            ObstacleRect(bounds: SIMD4<Float>(0, 100, 400, 200), kind: 0, weight: 0.35, capBins: UInt32(bins)),
+            ObstacleRect(bounds: SIMD4<Float>(0, 320, 400, 200), kind: 0, weight: 1.0, capBins: UInt32(bins))
+        ]
+        let rawCaps = try XCTUnwrap(device.makeBuffer(
+            bytes: Array(repeating: UInt32(80_000), count: 2 * stride),
+            length: 2 * stride * 4,
+            options: .storageModeShared
+        ))
+        let smoothCaps = try XCTUnwrap(device.makeBuffer(
+            bytes: Array(repeating: Float(0.8), count: 2 * stride),
+            length: 2 * stride * 4,
+            options: .storageModeShared
+        ))
+        let bottomRaw = try XCTUnwrap(device.makeBuffer(length: bins * 4, options: .storageModeShared))
+        let bottomSmooth = try XCTUnwrap(device.makeBuffer(length: bins * 4, options: .storageModeShared))
+        memset(bottomRaw.contents(), 0, bins * 4)
+        memset(bottomSmooth.contents(), 0, bins * 4)
+        let obsBuf = try XCTUnwrap(device.makeBuffer(
+            bytes: obstacles,
+            length: obstacles.count * MemoryLayout<ObstacleRect>.stride,
+            options: .storageModeShared
+        ))
+
+        let cmd2 = try XCTUnwrap(queue.makeCommandBuffer())
+        let enc2 = try XCTUnwrap(cmd2.makeComputeCommandEncoder())
+        enc2.setComputePipelineState(smoothPipeline)
+        enc2.setBuffer(bottomRaw, offset: 0, index: 0)
+        enc2.setBuffer(bottomSmooth, offset: 0, index: 1)
+        enc2.setBuffer(rawCaps, offset: 0, index: 2)
+        enc2.setBuffer(smoothCaps, offset: 0, index: 3)
+        enc2.setBuffer(obsBuf, offset: 0, index: 4)
+        enc2.setBytes(&smoothUniforms, length: MemoryLayout<WeatherUniforms>.stride, index: 5)
+        enc2.dispatchThreads(MTLSize(width: 2 * bins, height: 1, depth: 1), threadsPerThreadgroup: MTLSize(width: 4, height: 1, depth: 1))
+        enc2.endEncoding()
+        cmd2.commit()
+        cmd2.waitUntilCompleted()
+        XCTAssertNil(cmd2.error)
+
+        let rawPtr = rawCaps.contents().assumingMemoryBound(to: UInt32.self)
+        let smoothPtr = smoothCaps.contents().assumingMemoryBound(to: Float.self)
+        for i in 0..<bins {
+            XCTAssertEqual(rawPtr[i], 0, "Fading-out window raw cap must be cleared")
+            XCTAssertEqual(smoothPtr[i], 0, accuracy: 0.0001, "Fading-out window smoothed cap must be cleared")
+            XCTAssertGreaterThan(rawPtr[stride + i], 70_000, "Active window raw cap must remain")
+            XCTAssertGreaterThan(smoothPtr[stride + i], 0.7, "Active window smoothed cap must remain")
+        }
+    }
 }

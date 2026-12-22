@@ -407,6 +407,7 @@ kernel void updateWeather(
         float firstT = 2.0;
         float2 travel = p.position - prevPos;
         for (uint i = 0; i < u.obstacleCount; i++) {
+            if (obstacles[i].weight < 0.5) continue;
             if (u.windowTopsEnabled == 0 && obstacles[i].kind < 0.5) continue;
             float4 b = obstacles[i].bounds;
             if (prevPos.y > b.y || p.position.y < b.y) continue;
@@ -570,7 +571,7 @@ kernel void smoothAccumulation(
         ObstacleRect obs = obstacles[slot];
         uint bins = min(obs.capBins, u.capStride);
         if (bin >= bins) return;
-        if (u.windowTopsEnabled == 0 && obs.kind < 0.5) {
+        if ((u.windowTopsEnabled == 0 && obs.kind < 0.5) || obs.weight < 0.5) {
             atomic_store_explicit(&obstacleCaps[capIndex], 0u, memory_order_relaxed);
             smoothedCaps[capIndex] = 0.0;
             return;
@@ -1075,7 +1076,8 @@ vertex ObstacleCapOut obstacleCapVertex(
     uint row = iid * u.capStride;
     float left = smoothedCaps[row + (edge > 0 ? edge - 1 : 0)];
     float right = smoothedCaps[row + min(edge, bins - 1)];
-    float capFullness = (obs.kind < 0.5 && u.windowTopsEnabled == 0) ? 0.0 : (left + right) * 0.5;
+    float capWeight = smoothstep(0.5, 0.95, clamp(obs.weight, 0.0, 1.0));
+    float capFullness = (obs.kind < 0.5 && u.windowTopsEnabled == 0) ? 0.0 : (left + right) * 0.5 * capWeight;
     float2 uv = float2(float(edge) / float(bins), float(vid % 2));
     float s = max(u.backingScale, 1.0);
 

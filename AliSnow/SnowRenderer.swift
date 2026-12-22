@@ -97,7 +97,7 @@ enum RendererInitError: LocalizedError, Sendable {
 final class SnowRenderer: NSObject, MTKViewDelegate {
     private static let heightmapBinCount = 256
     private static let maxObstacles = DesktopObstacleScanner.maxObstacles
-    private static let maxCapBins = 128
+    private nonisolated static let maxCapBins = 128
     private static let maxDebrisCount = 1536
     /// Cache compiled shader library per GPU device so multi-display setups never recompile source redundantly.
     private static var cachedLibraryByDeviceID: [UInt64: (library: MTLLibrary, source: ShaderLoadSource)] = [:]
@@ -144,8 +144,11 @@ final class SnowRenderer: NSObject, MTKViewDelegate {
 
     private var obstacleInterpolator = ObstacleInterpolator(maxCount: SnowRenderer.maxObstacles)
     private var activeSlotIDs: [UInt64] = []
+    private var capResampleRawScratch: [UInt32] = Array(repeating: 0, count: SnowRenderer.maxCapBins)
+    private var capResampleSmoothScratch: [Float] = Array(repeating: 0, count: SnowRenderer.maxCapBins)
     private var obstacleCount: Int = 0
     private var widestCap = 1
+    private var currentEffectiveFPS: Int = AppSettings.defaultTargetFPS
     private var santaState = SantaPlowState()
     private var snowflake = CursorSnowflakeState()
     private var lightningFlash: Float = 0
@@ -234,6 +237,7 @@ final class SnowRenderer: NSObject, MTKViewDelegate {
 
     var activeParticlesReadout: Int { activeParticleCount }
     var trackedObstaclesReadout: Int { obstacleCount }
+    var effectiveFPSReadout: Int { currentEffectiveFPS }
 
     private static func loadShaderLibrary(device: MTLDevice) throws -> (library: MTLLibrary, source: ShaderLoadSource) {
         if let cached = cachedLibraryByDeviceID[device.registryID] {
@@ -489,6 +493,7 @@ final class SnowRenderer: NSObject, MTKViewDelegate {
             autoThrottleLowPower: autoThrottleLowPower,
             displayMaxFPS: displayMax
         )
+        currentEffectiveFPS = resolved
         if view.preferredFramesPerSecond != resolved {
             view.preferredFramesPerSecond = resolved
         }
@@ -724,6 +729,63 @@ final class SnowRenderer: NSObject, MTKViewDelegate {
         return peak
     }
 
+    nonisolated static func capBinCount(widthPixels: Float, scale: Float) -> UInt32 {
+        let safeScale = max(scale, 1.0)
+        return UInt32(max(1, min(Self.maxCapBins, Int(ceil(widthPixels / (10.0 * safeScale))))))
+    }
+
+    nonisolated static func resampleCapValues(_ source: [Float], toCount targetCount: Int) -> [Float] {
+        let to = max(1, min(Self.maxCapBins, targetCount))
+        guard !source.isEmpty else { return Array(repeating: 0, count: to) }
+        let from = source.count
+        var result = Array(repeating: Float(0), count: to)
+        for i in 0..<to {
+            let pos = (Float(i) + 0.5) / Float(to) * Float(from) - 0.5
+            let lo = max(0, min(from - 1, Int(floor(pos))))
+            let hi = max(0, min(from - 1, lo + 1))
+            let frac = max(0, min(1, pos - Float(lo)))
+            result[i] = source[lo] + (source[hi] - source[lo]) * frac
+        }
+        return result
+    }
+
+    private func resampleCapRow(slot: Int, fromBins: Int, toBins: Int) {
+        let from = max(1, min(capStride, fromBins))
+        let to = max(1, min(capStride, toBins))
+        guard from != to, capStride > 1 else { return }
+
+        let base = slot * capStride
+        let rawPtr = obstacleCapsBuffer.contents().assumingMemoryBound(to: UInt32.self)
+        let smoothPtr = smoothedCapsBuffer.contents().assumingMemoryBound(to: Float.self)
+
+        for i in 0..<from {
+            capResampleRawScratch[i] = rawPtr[base + i]
+            capResampleSmoothScratch[i] = smoothPtr[base + i]
+        }
+
+        for i in 0..<to {
+            let pos = (Float(i) + 0.5) / Float(to) * Float(from) - 0.5
+            let lo = max(0, min(from - 1, Int(floor(pos))))
+            let hi = max(0, min(from - 1, lo + 1))
+            let frac = max(0, min(1, pos - Float(lo)))
+
+            let rawLo = Float(capResampleRawScratch[lo])
+            let rawHi = Float(capResampleRawScratch[hi])
+            rawPtr[base + i] = UInt32(max(0, rawLo + (rawHi - rawLo) * frac))
+
+            let smoothLo = capResampleSmoothScratch[lo]
+            let smoothHi = capResampleSmoothScratch[hi]
+            smoothPtr[base + i] = smoothLo + (smoothHi - smoothLo) * frac
+        }
+
+        if to < capStride {
+            for i in to..<capStride {
+                rawPtr[base + i] = 0
+                smoothPtr[base + i] = 0
+            }
+        }
+    }
+
     private func stepAndUploadObstacles(deltaTime dt: Float) {
         // Fast path: when obstacles haven't moved or faded, skip all allocations and GPU buffer rewrites!
         if obstacleInterpolator.isSettled {
@@ -741,8 +803,13 @@ final class SnowRenderer: NSObject, MTKViewDelegate {
         for i in 0..<count {
             let entry = entries[i]
             var rect = entry.current
+            let desiredBins = Self.capBinCount(widthPixels: rect.bounds.z, scale: scale)
             if i < activeSlotIDs.count && activeSlotIDs[i] == entry.id {
-                rect.capBins = dst[i].capBins
+                let existingBins = dst[i].capBins
+                if existingBins > 0 && existingBins != desiredBins && capStride > 1 {
+                    resampleCapRow(slot: i, fromBins: Int(existingBins), toBins: Int(desiredBins))
+                }
+                rect.capBins = desiredBins
             } else {
                 let oldSlot = activeSlotIDs[i...].firstIndex(of: entry.id)
                 let bytes = capStride * MemoryLayout<Float>.stride
@@ -755,10 +822,12 @@ final class SnowRenderer: NSObject, MTKViewDelegate {
                     }
                 }
                 if let oldSlot {
-                    rect.capBins = dst[oldSlot].capBins
-                } else {
-                    rect.capBins = UInt32(max(1, min(Self.maxCapBins, Int(ceil(rect.bounds.z / (10 * scale))))))
+                    let existingBins = dst[oldSlot].capBins
+                    if existingBins > 0 && existingBins != desiredBins && capStride > 1 {
+                        resampleCapRow(slot: i, fromBins: Int(existingBins), toBins: Int(desiredBins))
+                    }
                 }
+                rect.capBins = desiredBins
                 if i < activeSlotIDs.count {
                     activeSlotIDs[i] = entry.id
                 } else {
@@ -878,6 +947,11 @@ final class SnowRenderer: NSObject, MTKViewDelegate {
         }
     }
 
+    func cancelPendingClearAndPause() {
+        needsClearFrameBeforePause = false
+        mtkView?.isPaused = true
+    }
+
     private func finishSharedBufferWork() {
         lastSubmission?.waitUntilCompleted()
         lastSubmission = nil
@@ -922,6 +996,11 @@ final class SnowRenderer: NSObject, MTKViewDelegate {
               let renderPassDescriptor = view.currentRenderPassDescriptor,
               let commandBuffer = commandQueue.makeCommandBuffer()
         else {
+            if !isSnowing && needsClearFrameBeforePause && view.window?.occlusionState.contains(.visible) == false {
+                needsClearFrameBeforePause = false
+                view.isPaused = true
+                onDidPauseAfterClear?()
+            }
             return
         }
 

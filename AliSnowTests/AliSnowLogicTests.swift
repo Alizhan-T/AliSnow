@@ -378,4 +378,98 @@ final class AliSnowLogicTests: XCTestCase {
         XCTAssertTrue(events.isEmpty)
         XCTAssertTrue(interpolator.isSettled)
     }
+
+    func testOverlayOrderOutPolicyHandlesOccludedAndSleepLockTransitions() {
+        let userPaused = OverlayActivityInputs(userActive: false)
+        // Normal desktop pause lets MTKView draw one clean transparent frame first.
+        XCTAssertFalse(OverlayActivityPolicy.shouldOrderOutImmediately(
+            inputs: userPaused, orderOut: true, rendererAlreadyPaused: false, windowVisible: true
+        ))
+        // If the renderer was already paused (e.g. occluded on another Space), order out immediately.
+        XCTAssertTrue(OverlayActivityPolicy.shouldOrderOutImmediately(
+            inputs: OverlayActivityInputs(userActive: false, overlayOccluded: true),
+            orderOut: true, rendererAlreadyPaused: true, windowVisible: true
+        ))
+        // Lock, sleep, and session resignation suspend immediately instead of waiting on CVDisplayLink.
+        for inputs in [
+            OverlayActivityInputs(userActive: true, screenLocked: true),
+            OverlayActivityInputs(userActive: true, displayAsleep: true),
+            OverlayActivityInputs(userActive: true, sessionInactive: true)
+        ] {
+            XCTAssertTrue(OverlayActivityPolicy.shouldSuspendImmediately(inputs))
+            XCTAssertTrue(OverlayActivityPolicy.shouldOrderOutImmediately(
+                inputs: inputs, orderOut: true, rendererAlreadyPaused: false, windowVisible: true
+            ))
+        }
+        // Active visible overlay never orders out.
+        XCTAssertFalse(OverlayActivityPolicy.shouldOrderOutImmediately(
+            inputs: OverlayActivityInputs(userActive: true),
+            orderOut: false, rendererAlreadyPaused: false, windowVisible: true
+        ))
+    }
+
+    func testCapBinCountAndResamplingPreserveProfileOnWindowResize() {
+        XCTAssertEqual(SnowRenderer.capBinCount(widthPixels: 200, scale: 1), 20)
+        XCTAssertEqual(SnowRenderer.capBinCount(widthPixels: 400, scale: 2), 20)
+        XCTAssertEqual(SnowRenderer.capBinCount(widthPixels: 5000, scale: 1), 128)
+        XCTAssertEqual(SnowRenderer.capBinCount(widthPixels: 1, scale: 2), 1)
+
+        // Uniform snow cap remains uniform across upsampling and downsampling.
+        let uniform = SnowRenderer.resampleCapValues([0.8, 0.8, 0.8, 0.8], toCount: 16)
+        XCTAssertEqual(uniform.count, 16)
+        for v in uniform { XCTAssertEqual(v, 0.8, accuracy: 0.001) }
+
+        // Left-heavy cap preserves left/right distribution when widened and narrowed.
+        let leftHeavy: [Float] = [1.0, 1.0, 0.0, 0.0]
+        let widened = SnowRenderer.resampleCapValues(leftHeavy, toCount: 12)
+        XCTAssertGreaterThan(widened[0], 0.95)
+        XCTAssertLessThan(widened[11], 0.05)
+
+        let narrowed = SnowRenderer.resampleCapValues(widened, toCount: 4)
+        XCTAssertGreaterThan(narrowed[0], 0.9)
+        XCTAssertLessThan(narrowed[3], 0.1)
+    }
+
+    func testScanObstaclesCapsPerDisplayWhileFullscreenDetectionSeesSecondaryDisplay() {
+        let primary = ScreenDisplaySnapshot(
+            screenFrame: CGRect(x: 0, y: 0, width: 1440, height: 900),
+            primaryScreenHeight: 900,
+            backingScale: 2
+        )
+        let secondary = ScreenDisplaySnapshot(
+            screenFrame: CGRect(x: 1440, y: 0, width: 1920, height: 1080),
+            primaryScreenHeight: 900,
+            backingScale: 1
+        )
+        var windows: [VisibleWindowInfo] = (1...30).map { i in
+            VisibleWindowInfo(
+                windowID: UInt64(i),
+                rect: CGRect(x: CGFloat(i * 10), y: 80, width: 400, height: 300),
+                ownerName: "Safari"
+            )
+        }
+        windows.append(VisibleWindowInfo(
+            windowID: 999,
+            rect: secondary.quartzRect,
+            ownerName: "QuickTime Player"
+        ))
+
+        let primaryObstacles = DesktopObstacleScanner.scanObstacles(
+            for: primary,
+            includeDesktopFolders: false,
+            includeWindowTops: true,
+            ownProcessID: 0,
+            cachedFolderRects: [],
+            cachedWindows: windows
+        )
+        XCTAssertEqual(primaryObstacles.count, DesktopObstacleScanner.maxWindowsPerDisplay)
+        XCTAssertTrue(DesktopObstacleScanner.isScreenCoveredByFullscreenWindow(
+            windows: windows,
+            screenQuartzRect: secondary.quartzRect
+        ))
+        XCTAssertFalse(DesktopObstacleScanner.isScreenCoveredByFullscreenWindow(
+            windows: windows,
+            screenQuartzRect: primary.quartzRect
+        ))
+    }
 }

@@ -348,8 +348,10 @@ struct SettingsView: View {
                     )
                     telemetryTile(
                         label: "State",
-                        value: settings.isActive ? "Metal GPU" : String(localized: "Paused"),
-                        icon: "cpu"
+                        value: overlayManager.rendererErrorMessage != nil
+                            ? String(localized: "Error")
+                            : (settings.isActive ? String(localized: "Metal GPU") : String(localized: "Paused")),
+                        icon: overlayManager.rendererErrorMessage != nil ? "exclamationmark.triangle" : "cpu"
                     )
                 }
 

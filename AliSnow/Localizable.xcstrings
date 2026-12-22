@@ -364,6 +364,17 @@
         }
       }
     },
+    "Error": {
+      "extractionState": "manual",
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ошибка"
+          }
+        }
+      }
+    },
     "Eye Comfort": {
       "extractionState": "manual",
       "localizations": {

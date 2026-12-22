@@ -237,6 +237,8 @@ struct DesktopWindowsSnapshot: Sendable {
 
 enum DesktopObstacleScanner {
     static let maxObstacles = 64
+    static let maxWindowsPerDisplay = 24
+    private static let maxScannedWindows = 128
 
     private static let ignoredOwners: Set<String> = [
         "Window Server",
@@ -297,13 +299,15 @@ enum DesktopObstacleScanner {
 
         if includeWindowTops {
             let windowItems = cachedWindows ?? scanWindows(ownProcessID: ownProcessID).windows
-            for item in windowItems where results.count < maxObstacles {
+            var addedWindows = 0
+            for item in windowItems where results.count < maxObstacles && addedWindows < maxWindowsPerDisplay {
                 if let local = convertQuartzRectToMetalPixels(
                     quartzRect: item.rect,
                     screenQuartzRect: screenQuartzRect,
                     scale: snapshot.backingScale
                 ) {
                     results.append(TrackedObstacle(id: item.windowID, rect: ObstacleRect(bounds: local, kind: 0.0, weight: 1.0)))
+                    addedWindows += 1
                 }
             }
         }
@@ -402,7 +406,7 @@ enum DesktopObstacleScanner {
                 }
                 continue
             }
-            if ignoredOwners.contains(owner) || snapshot.windows.count >= 24 { continue }
+            if ignoredOwners.contains(owner) || snapshot.windows.count >= maxScannedWindows { continue }
             if rect.width < 120 || rect.height < 60 {
                 continue
             }
@@ -412,7 +416,7 @@ enum DesktopObstacleScanner {
             }
             let winNum = (info[kCGWindowNumber as String] as? NSNumber)?.uint64Value ?? UInt64(snapshot.windows.count + 1)
             snapshot.windows.append(VisibleWindowInfo(windowID: winNum, rect: rect, ownerName: owner))
-            if dockPID == nil && snapshot.windows.count == 24 { break }
+            if dockPID == nil && snapshot.windows.count == maxScannedWindows { break }
         }
         return snapshot
     }

@@ -23,6 +23,7 @@ final class SnowOverlayManager: ObservableObject {
 
     @Published private(set) var trackedObstacleCount: Int = 0
     @Published private(set) var activeParticleCount: Int = 0
+    @Published private(set) var effectiveFPS: Int = AppSettings.defaultTargetFPS
     @Published private(set) var activeComfortReasons: [String] = []
     @Published private(set) var effectiveEyeComfort: Double = 0.35
     @Published private(set) var rendererErrorMessage: String?
@@ -452,6 +453,7 @@ final class SnowOverlayManager: ObservableObject {
     private func setupOverlays() {
         let screens = NSScreen.screens
         var activeDisplayIDs: Set<CGDirectDisplayID> = []
+        var firstInitError: String?
 
         for (index, screen) in screens.enumerated() {
             let displayID = Self.displayID(for: screen, fallbackIndex: index)
@@ -522,17 +524,18 @@ final class SnowOverlayManager: ObservableObject {
                 if shaderSourceLabel != nextSource {
                     shaderSourceLabel = nextSource
                 }
-                if rendererErrorMessage != nil {
-                    rendererErrorMessage = nil
-                }
             } catch {
                 let message = error.localizedDescription
                 NSLog("AliSnow: Renderer initialization failed: \(message)")
-                if rendererErrorMessage != message {
-                    rendererErrorMessage = message
+                if firstInitError == nil {
+                    firstInitError = message
                 }
                 window.close()
             }
+        }
+
+        if rendererErrorMessage != firstInitError {
+            rendererErrorMessage = firstInitError
         }
 
         // Remove overlays only for displays that were actually disconnected
@@ -599,7 +602,8 @@ final class SnowOverlayManager: ObservableObject {
         }
 
         for (displayID, overlay) in overlaysByDisplay {
-            let shouldRender = OverlayActivityPolicy.shouldRender(activityInputs(for: displayID))
+            let inputs = activityInputs(for: displayID)
+            let shouldRender = OverlayActivityPolicy.shouldRender(inputs)
             let orderOut = shouldOrderOutWindow(for: displayID)
 
             if overlay.window.level != level {
@@ -628,15 +632,27 @@ final class SnowOverlayManager: ObservableObject {
             renderer.updateTargetFPS(settings.targetFPS, autoThrottleLowPower: settings.autoThrottleLowPower)
             renderer.isSnowing = shouldRender
 
-            if orderOut && !shouldRender && !overlay.window.isVisible {
-                overlay.mtkView.isPaused = true
+            if OverlayActivityPolicy.shouldOrderOutImmediately(
+                inputs: inputs,
+                orderOut: orderOut,
+                rendererAlreadyPaused: overlay.mtkView.isPaused,
+                windowVisible: overlay.window.isVisible
+            ) {
+                renderer.cancelPendingClearAndPause()
+                if overlay.window.isVisible {
+                    overlay.window.orderOut(nil)
+                }
             }
         }
 
-        // Every display uses the same settings; max() keeps the readout stable regardless of dictionary order.
+        // Every display uses the same settings; max() keeps readouts stable regardless of dictionary order.
         let nextParticleCount = overlaysByDisplay.values.map { $0.renderer.activeParticlesReadout }.max() ?? 0
         if activeParticleCount != nextParticleCount {
             activeParticleCount = nextParticleCount
+        }
+        let nextEffectiveFPS = overlaysByDisplay.values.map { $0.renderer.effectiveFPSReadout }.max() ?? settings.targetFPS
+        if effectiveFPS != nextEffectiveFPS {
+            effectiveFPS = nextEffectiveFPS
         }
     }
 
@@ -875,8 +891,10 @@ final class StatusBarController: NSObject, NSPopoverDelegate, NSWindowDelegate {
         window.isReleasedWhenClosed = false
         window.appearance = NSAppearance(named: .darkAqua)
         window.delegate = self
+        if !window.setFrameUsingName("settings") {
+            window.center()
+        }
         window.setFrameAutosaveName("settings")
-        window.center()
         settingsWindow = window
 
         NSApp.activate(ignoringOtherApps: true)
