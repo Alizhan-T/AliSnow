@@ -213,7 +213,7 @@ struct CursorSnowflakeState {
     }
 }
 
-/// Data the New Year festive cursor shader needs. Layout must match `FestiveCursorUniforms` in SnowShaders.metal.
+/// Data the seasonal cursor shader needs. Layout must match `FestiveCursorUniforms` in SnowShaders.metal.
 struct FestiveCursorUniforms {
     var viewportSize: SIMD2<Float>
     var pointer: SIMD2<Float>
@@ -224,10 +224,42 @@ struct FestiveCursorUniforms {
     var contrastSoftness: Float
     var backingScale: Float
     var speedFactor: Float
+    var weatherMode: UInt32
+    var pad: UInt32 = 0
 }
 
-/// Controls the New Year cursor overlay (Santa hat perched on the pointer + holiday glow)
-/// and continuous snow & festive sparkle emission directly from the pointer.
+enum SeasonalCursorTheme: Hashable, CaseIterable, Sendable {
+    case santaHat
+    case rainUmbrella
+    case stormUmbrella
+    case sakuraBlossom
+    case autumnLeaf
+    case firefliesMoon
+
+    static func forMode(_ mode: WeatherMode) -> SeasonalCursorTheme {
+        switch mode {
+        case .snow, .blizzard: return .santaHat
+        case .rain: return .rainUmbrella
+        case .storm: return .stormUmbrella
+        case .sakura: return .sakuraBlossom
+        case .autumn: return .autumnLeaf
+        case .fireflies: return .firefliesMoon
+        }
+    }
+
+    var sizePoints: SIMD2<Float> {
+        switch self {
+        case .santaHat: return SIMD2<Float>(23, 23)
+        case .rainUmbrella, .stormUmbrella: return SIMD2<Float>(26, 26)
+        case .sakuraBlossom: return SIMD2<Float>(22, 22)
+        case .autumnLeaf: return SIMD2<Float>(23, 23)
+        case .firefliesMoon: return SIMD2<Float>(22, 22)
+        }
+    }
+}
+
+/// Controls the seasonal cursor overlay (Santa hat, mini umbrella, sakura, maple leaf, moon)
+/// and continuous weather-matched trail emission directly from the pointer.
 struct FestiveCursorState {
     static let hatWidthPoints: Float = 23
     static let hatHeightPoints: Float = 23
@@ -350,26 +382,29 @@ struct FestiveCursorState {
         viewportSize: SIMD2<Float>,
         scale: Float,
         contrastSoftness: Float,
-        time: Float
+        time: Float,
+        weatherMode: WeatherMode = .snow
     ) -> FestiveCursorUniforms {
         let s = max(scale, 1)
+        let themeSize = SeasonalCursorTheme.forMode(weatherMode).sizePoints
         return FestiveCursorUniforms(
             viewportSize: viewportSize,
             pointer: pointer,
-            hatSize: SIMD2<Float>(Self.hatWidthPoints * s, Self.hatHeightPoints * s),
+            hatSize: themeSize * s,
             tiltAngle: tiltAngle,
             visibility: hatVisibility,
             time: time,
             contrastSoftness: contrastSoftness,
             backingScale: s,
-            speedFactor: speedFactor(scale: s)
+            speedFactor: speedFactor(scale: s),
+            weatherMode: weatherMode.shaderIndex
         )
     }
 }
 
 enum FestiveCursorSprite {
-    static func makeTexture(device: MTLDevice) -> MTLTexture? {
-        guard let cgImage = renderSantaHatImage(size: 256) else {
+    static func makeTexture(device: MTLDevice, theme: SeasonalCursorTheme = .santaHat) -> MTLTexture? {
+        guard let cgImage = renderImage(for: theme, size: 256) else {
             return nil
         }
 
@@ -410,6 +445,17 @@ enum FestiveCursorSprite {
             bytesPerRow: bytesPerRow
         )
         return texture
+    }
+
+    static func renderImage(for theme: SeasonalCursorTheme, size: Int = 256) -> CGImage? {
+        switch theme {
+        case .santaHat: return renderSantaHatImage(size: size)
+        case .rainUmbrella: return renderUmbrellaImage(storm: false, size: size)
+        case .stormUmbrella: return renderUmbrellaImage(storm: true, size: size)
+        case .sakuraBlossom: return renderSakuraImage(size: size)
+        case .autumnLeaf: return renderAutumnLeafImage(size: size)
+        case .firefliesMoon: return renderFirefliesMoonImage(size: size)
+        }
     }
 
     /// Renders a crisp festive Santa hat with velvet red cap, fluffy fur trim, emerald holly sprig, and pom-pom.
@@ -605,6 +651,492 @@ enum FestiveCursorSprite {
             ctx.fillEllipse(in: CGRect(x: bx - br, y: by - br, width: br * 2, height: br * 2))
             ctx.setFillColor(CGColor(red: 1.0, green: 0.88, blue: 0.65, alpha: 0.9))
             ctx.fillEllipse(in: CGRect(x: bx - br * 0.45, y: by + br * 0.1, width: br * 0.65, height: br * 0.65))
+        }
+
+        return ctx.makeImage()
+    }
+
+    /// Renders a sleek mini umbrella for Rain (sky blue) or Storm (deep indigo with lightning accent).
+    static func renderUmbrellaImage(storm: Bool, size: Int = 256) -> CGImage? {
+        let cs = CGColorSpaceCreateDeviceRGB()
+        guard let ctx = CGContext(
+            data: nil,
+            width: size,
+            height: size,
+            bitsPerComponent: 8,
+            bytesPerRow: 0,
+            space: cs,
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ) else {
+            return nil
+        }
+
+        let scale = CGFloat(size) / 256.0
+        ctx.scaleBy(x: scale, y: scale)
+        ctx.setAllowsAntialiasing(true)
+        ctx.setShouldAntialias(true)
+        ctx.interpolationQuality = .high
+
+        // Slight protective tilt against falling rain
+        ctx.translateBy(x: 118, y: 120)
+        ctx.rotate(by: storm ? -0.18 : -0.12)
+        ctx.translateBy(x: -118, y: -120)
+
+        let centerX: CGFloat = 118
+
+        // 1. Top spike ferrule + slender metallic shaft + curved J-handle
+        let shaftStroke = storm
+            ? CGColor(red: 0.72, green: 0.78, blue: 0.94, alpha: 1)
+            : CGColor(red: 0.76, green: 0.84, blue: 0.92, alpha: 1)
+        ctx.setStrokeColor(CGColor(red: 0.12, green: 0.16, blue: 0.28, alpha: 0.9))
+        ctx.setLineWidth(11)
+        ctx.setLineCap(.round)
+        ctx.move(to: CGPoint(x: centerX, y: 232))
+        ctx.addLine(to: CGPoint(x: centerX, y: 60))
+        ctx.strokePath()
+
+        ctx.setStrokeColor(shaftStroke)
+        ctx.setLineWidth(6.5)
+        ctx.move(to: CGPoint(x: centerX, y: 231))
+        ctx.addLine(to: CGPoint(x: centerX, y: 66))
+        ctx.strokePath()
+
+        // Curved J-handle at the bottom
+        let handle = CGMutablePath()
+        handle.move(to: CGPoint(x: centerX, y: 74))
+        handle.addLine(to: CGPoint(x: centerX, y: 48))
+        handle.addArc(center: CGPoint(x: centerX - 18, y: 48), radius: 18, startAngle: 0, endAngle: .pi, clockwise: true)
+        ctx.addPath(handle)
+        ctx.setStrokeColor(CGColor(red: 0.20, green: 0.10, blue: 0.06, alpha: 0.95))
+        ctx.setLineWidth(14)
+        ctx.setLineCap(.round)
+        ctx.strokePath()
+
+        ctx.addPath(handle)
+        ctx.setStrokeColor(storm
+            ? CGColor(red: 0.36, green: 0.38, blue: 0.56, alpha: 1)
+            : CGColor(red: 0.76, green: 0.45, blue: 0.22, alpha: 1))
+        ctx.setLineWidth(8.5)
+        ctx.strokePath()
+
+        // 2. Domed scalloped canopy
+        let canopy = CGMutablePath()
+        canopy.move(to: CGPoint(x: 24, y: 128))
+        canopy.addCurve(
+            to: CGPoint(x: centerX, y: 218),
+            control1: CGPoint(x: 26, y: 184),
+            control2: CGPoint(x: 68, y: 218)
+        )
+        canopy.addCurve(
+            to: CGPoint(x: 212, y: 128),
+            control1: CGPoint(x: 168, y: 218),
+            control2: CGPoint(x: 210, y: 184)
+        )
+        // Four gentle scallops across the bottom rim
+        canopy.addQuadCurve(to: CGPoint(x: 165, y: 128), control: CGPoint(x: 188, y: 142))
+        canopy.addQuadCurve(to: CGPoint(x: centerX, y: 128), control: CGPoint(x: 142, y: 144))
+        canopy.addQuadCurve(to: CGPoint(x: 71, y: 128), control: CGPoint(x: 94, y: 144))
+        canopy.addQuadCurve(to: CGPoint(x: 24, y: 128), control: CGPoint(x: 48, y: 142))
+        canopy.closeSubpath()
+
+        ctx.saveGState()
+        ctx.addPath(canopy)
+        ctx.clip()
+        let canopyColors: CFArray = storm
+            ? [
+                CGColor(red: 0.48, green: 0.44, blue: 0.98, alpha: 1),
+                CGColor(red: 0.25, green: 0.23, blue: 0.68, alpha: 1),
+                CGColor(red: 0.13, green: 0.12, blue: 0.36, alpha: 1)
+            ] as CFArray
+            : [
+                CGColor(red: 0.40, green: 0.82, blue: 1.0, alpha: 1),
+                CGColor(red: 0.16, green: 0.56, blue: 0.96, alpha: 1),
+                CGColor(red: 0.08, green: 0.34, blue: 0.74, alpha: 1)
+            ] as CFArray
+        if let grad = CGGradient(colorsSpace: cs, colors: canopyColors, locations: [0.0, 0.55, 1.0]) {
+            ctx.drawLinearGradient(
+                grad,
+                start: CGPoint(x: 68, y: 220),
+                end: CGPoint(x: 168, y: 124),
+                options: [.drawsBeforeStartLocation, .drawsAfterEndLocation]
+            )
+        }
+
+        // Subtle panel contrast for the inner ribs
+        let midPanel = CGMutablePath()
+        midPanel.move(to: CGPoint(x: centerX, y: 218))
+        midPanel.addQuadCurve(to: CGPoint(x: 71, y: 128), control: CGPoint(x: 84, y: 178))
+        midPanel.addQuadCurve(to: CGPoint(x: centerX, y: 128), control: CGPoint(x: 94, y: 144))
+        midPanel.closeSubpath()
+        ctx.addPath(midPanel)
+        ctx.setFillColor(CGColor(red: 1, green: 1, blue: 1, alpha: 0.12))
+        ctx.fillPath()
+
+        // Smooth radial wet-dome specular highlight
+        let glossColors = [
+            CGColor(red: 1, green: 1, blue: 1, alpha: 0.42),
+            CGColor(red: 1, green: 1, blue: 1, alpha: 0.0)
+        ] as CFArray
+        if let gloss = CGGradient(colorsSpace: cs, colors: glossColors, locations: [0, 1]) {
+            ctx.drawRadialGradient(
+                gloss,
+                startCenter: CGPoint(x: 84, y: 186),
+                startRadius: 0,
+                endCenter: CGPoint(x: 94, y: 176),
+                endRadius: 58,
+                options: [.drawsBeforeStartLocation]
+            )
+        }
+
+        // Rib lines curving from top crown to scallop joints
+        ctx.setStrokeColor(CGColor(red: 0.92, green: 0.97, blue: 1.0, alpha: 0.55))
+        ctx.setLineWidth(3.2)
+        for (endX, ctrlX) in [(CGFloat(71), CGFloat(84)), (centerX, centerX), (CGFloat(165), CGFloat(152))] {
+            ctx.move(to: CGPoint(x: centerX, y: 216))
+            ctx.addQuadCurve(to: CGPoint(x: endX, y: 128), control: CGPoint(x: ctrlX, y: 176))
+            ctx.strokePath()
+        }
+
+        // Small electric gold lightning emblem in Storm mode
+        if storm {
+            let bolt = CGMutablePath()
+            bolt.move(to: CGPoint(x: 158, y: 186))
+            bolt.addLine(to: CGPoint(x: 140, y: 162))
+            bolt.addLine(to: CGPoint(x: 152, y: 162))
+            bolt.addLine(to: CGPoint(x: 138, y: 140))
+            bolt.addLine(to: CGPoint(x: 164, y: 167))
+            bolt.addLine(to: CGPoint(x: 151, y: 167))
+            bolt.closeSubpath()
+            ctx.addPath(bolt)
+            ctx.setFillColor(CGColor(red: 1.0, green: 0.92, blue: 0.42, alpha: 0.96))
+            ctx.fillPath()
+        }
+        ctx.restoreGState()
+
+        ctx.addPath(canopy)
+        ctx.setStrokeColor(storm
+            ? CGColor(red: 0.08, green: 0.07, blue: 0.24, alpha: 0.95)
+            : CGColor(red: 0.05, green: 0.22, blue: 0.50, alpha: 0.92))
+        ctx.setLineWidth(4.5)
+        ctx.setLineJoin(.round)
+        ctx.strokePath()
+
+        return ctx.makeImage()
+    }
+
+    /// Renders a crisp 5-petal cherry blossom with a fresh green leaf and golden stamens for Sakura mode.
+    static func renderSakuraImage(size: Int = 256) -> CGImage? {
+        let cs = CGColorSpaceCreateDeviceRGB()
+        guard let ctx = CGContext(
+            data: nil,
+            width: size,
+            height: size,
+            bitsPerComponent: 8,
+            bytesPerRow: 0,
+            space: cs,
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ) else {
+            return nil
+        }
+
+        let scale = CGFloat(size) / 256.0
+        ctx.scaleBy(x: scale, y: scale)
+        ctx.setAllowsAntialiasing(true)
+        ctx.setShouldAntialias(true)
+        ctx.interpolationQuality = .high
+
+        let center = CGPoint(x: 126, y: 136)
+
+        // 1. Fresh spring leaf peeking out behind the lower-left petals
+        ctx.saveGState()
+        ctx.translateBy(x: 92, y: 94)
+        ctx.rotate(by: 2.55)
+        let leaf = CGMutablePath()
+        leaf.move(to: .zero)
+        leaf.addQuadCurve(to: CGPoint(x: 84, y: 0), control: CGPoint(x: 42, y: 30))
+        leaf.addQuadCurve(to: .zero, control: CGPoint(x: 42, y: -30))
+        leaf.closeSubpath()
+        ctx.addPath(leaf)
+        ctx.setFillColor(CGColor(red: 0.24, green: 0.68, blue: 0.38, alpha: 1))
+        ctx.fillPath()
+        ctx.addPath(leaf)
+        ctx.setStrokeColor(CGColor(red: 0.12, green: 0.42, blue: 0.22, alpha: 0.92))
+        ctx.setLineWidth(3.5)
+        ctx.strokePath()
+        ctx.move(to: CGPoint(x: 6, y: 0))
+        ctx.addLine(to: CGPoint(x: 64, y: 0))
+        ctx.setStrokeColor(CGColor(red: 0.72, green: 0.94, blue: 0.76, alpha: 0.75))
+        ctx.setLineWidth(2.4)
+        ctx.strokePath()
+        ctx.restoreGState()
+
+        // 2. Five notched cherry blossom petals around center
+        let petalColors = [
+            CGColor(red: 0.96, green: 0.46, blue: 0.67, alpha: 1),
+            CGColor(red: 1.0, green: 0.78, blue: 0.87, alpha: 1),
+            CGColor(red: 1.0, green: 0.95, blue: 0.98, alpha: 1)
+        ] as CFArray
+        let petalGrad = CGGradient(colorsSpace: cs, colors: petalColors, locations: [0.0, 0.52, 1.0])
+
+        for i in 0..<5 {
+            let angle = CGFloat(i) * (2.0 * .pi / 5.0) + 0.3
+            ctx.saveGState()
+            ctx.translateBy(x: center.x, y: center.y)
+            ctx.rotate(by: angle)
+
+            let petal = CGMutablePath()
+            petal.move(to: .zero)
+            petal.addCurve(
+                to: CGPoint(x: 13, y: 84),
+                control1: CGPoint(x: 34, y: 24),
+                control2: CGPoint(x: 42, y: 68)
+            )
+            // Classic sakura petal notch at the tip
+            petal.addLine(to: CGPoint(x: 0, y: 71))
+            petal.addLine(to: CGPoint(x: -13, y: 84))
+            petal.addCurve(
+                to: .zero,
+                control1: CGPoint(x: -42, y: 68),
+                control2: CGPoint(x: -34, y: 24)
+            )
+            petal.closeSubpath()
+
+            ctx.saveGState()
+            ctx.addPath(petal)
+            ctx.clip()
+            if let petalGrad {
+                ctx.drawLinearGradient(
+                    petalGrad,
+                    start: .zero,
+                    end: CGPoint(x: 0, y: 86),
+                    options: [.drawsBeforeStartLocation, .drawsAfterEndLocation]
+                )
+            }
+            ctx.restoreGState()
+
+            ctx.addPath(petal)
+            ctx.setStrokeColor(CGColor(red: 0.78, green: 0.28, blue: 0.48, alpha: 0.78))
+            ctx.setLineWidth(3.2)
+            ctx.setLineJoin(.round)
+            ctx.strokePath()
+            ctx.restoreGState()
+        }
+
+        // 3. Rosy center + golden stamens
+        ctx.setFillColor(CGColor(red: 0.92, green: 0.30, blue: 0.54, alpha: 1))
+        ctx.fillEllipse(in: CGRect(x: center.x - 16, y: center.y - 16, width: 32, height: 32))
+        for i in 0..<8 {
+            let a = CGFloat(i) * (.pi / 4.0) + 0.2
+            let tip = CGPoint(x: center.x + cos(a) * 26, y: center.y + sin(a) * 26)
+            ctx.setStrokeColor(CGColor(red: 1.0, green: 0.88, blue: 0.50, alpha: 0.95))
+            ctx.setLineWidth(2.4)
+            ctx.move(to: center)
+            ctx.addLine(to: tip)
+            ctx.strokePath()
+            ctx.setFillColor(CGColor(red: 1.0, green: 0.86, blue: 0.30, alpha: 1))
+            ctx.fillEllipse(in: CGRect(x: tip.x - 4.5, y: tip.y - 4.5, width: 9, height: 9))
+        }
+        ctx.setFillColor(CGColor(red: 1.0, green: 0.94, blue: 0.64, alpha: 1))
+        ctx.fillEllipse(in: CGRect(x: center.x - 8, y: center.y - 8, width: 16, height: 16))
+
+        return ctx.makeImage()
+    }
+
+    /// Renders a warm golden-to-crimson autumn maple leaf with veins and slender stem.
+    static func renderAutumnLeafImage(size: Int = 256) -> CGImage? {
+        let cs = CGColorSpaceCreateDeviceRGB()
+        guard let ctx = CGContext(
+            data: nil,
+            width: size,
+            height: size,
+            bitsPerComponent: 8,
+            bytesPerRow: 0,
+            space: cs,
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ) else {
+            return nil
+        }
+
+        let scale = CGFloat(size) / 256.0
+        ctx.scaleBy(x: scale, y: scale)
+        ctx.setAllowsAntialiasing(true)
+        ctx.setShouldAntialias(true)
+        ctx.interpolationQuality = .high
+
+        ctx.translateBy(x: 124, y: 128)
+        ctx.rotate(by: -0.18)
+        ctx.translateBy(x: -124, y: -128)
+
+        // 1. Curved woody leaf stem anchored at bottom-left
+        let stem = CGMutablePath()
+        stem.move(to: CGPoint(x: 124, y: 92))
+        stem.addQuadCurve(to: CGPoint(x: 98, y: 40), control: CGPoint(x: 118, y: 60))
+        ctx.addPath(stem)
+        ctx.setStrokeColor(CGColor(red: 0.42, green: 0.16, blue: 0.08, alpha: 0.96))
+        ctx.setLineWidth(9)
+        ctx.setLineCap(.round)
+        ctx.strokePath()
+
+        // 2. Five-lobe maple leaf silhouette
+        let pts: [CGPoint] = [
+            CGPoint(x: 124, y: 86),
+            CGPoint(x: 84, y: 74),
+            CGPoint(x: 90, y: 96),
+            CGPoint(x: 34, y: 118),
+            CGPoint(x: 64, y: 140),
+            CGPoint(x: 48, y: 166),
+            CGPoint(x: 92, y: 160),
+            CGPoint(x: 90, y: 194),
+            CGPoint(x: 108, y: 184),
+            CGPoint(x: 124, y: 230),
+            CGPoint(x: 140, y: 184),
+            CGPoint(x: 158, y: 194),
+            CGPoint(x: 156, y: 160),
+            CGPoint(x: 200, y: 166),
+            CGPoint(x: 184, y: 140),
+            CGPoint(x: 214, y: 118),
+            CGPoint(x: 158, y: 96),
+            CGPoint(x: 164, y: 74)
+        ]
+        let leaf = CGMutablePath()
+        leaf.move(to: pts[0])
+        for p in pts.dropFirst() {
+            leaf.addLine(to: p)
+        }
+        leaf.closeSubpath()
+
+        ctx.saveGState()
+        ctx.addPath(leaf)
+        ctx.clip()
+        let autumnColors = [
+            CGColor(red: 1.0, green: 0.80, blue: 0.22, alpha: 1),
+            CGColor(red: 0.95, green: 0.44, blue: 0.14, alpha: 1),
+            CGColor(red: 0.72, green: 0.15, blue: 0.12, alpha: 1)
+        ] as CFArray
+        if let grad = CGGradient(colorsSpace: cs, colors: autumnColors, locations: [0.0, 0.52, 1.0]) {
+            ctx.drawLinearGradient(
+                grad,
+                start: CGPoint(x: 124, y: 230),
+                end: CGPoint(x: 124, y: 74),
+                options: [.drawsBeforeStartLocation, .drawsAfterEndLocation]
+            )
+        }
+        // Delicate golden-brown veins
+        ctx.setStrokeColor(CGColor(red: 0.52, green: 0.16, blue: 0.06, alpha: 0.62))
+        ctx.setLineWidth(3.2)
+        ctx.setLineCap(.round)
+        for tip in [CGPoint(x: 124, y: 204), CGPoint(x: 62, y: 154), CGPoint(x: 186, y: 154), CGPoint(x: 56, y: 122), CGPoint(x: 192, y: 122)] {
+            ctx.move(to: CGPoint(x: 124, y: 92))
+            ctx.addLine(to: tip)
+            ctx.strokePath()
+        }
+        ctx.restoreGState()
+
+        ctx.addPath(leaf)
+        ctx.setStrokeColor(CGColor(red: 0.42, green: 0.10, blue: 0.06, alpha: 0.92))
+        ctx.setLineWidth(4.5)
+        ctx.setLineJoin(.round)
+        ctx.strokePath()
+
+        return ctx.makeImage()
+    }
+
+    /// Renders a warm golden crescent moon accompanied by two tiny glowing fireflies for Fireflies mode.
+    static func renderFirefliesMoonImage(size: Int = 256) -> CGImage? {
+        let cs = CGColorSpaceCreateDeviceRGB()
+        guard let ctx = CGContext(
+            data: nil,
+            width: size,
+            height: size,
+            bitsPerComponent: 8,
+            bytesPerRow: 0,
+            space: cs,
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ) else {
+            return nil
+        }
+
+        let scale = CGFloat(size) / 256.0
+        ctx.scaleBy(x: scale, y: scale)
+        ctx.setAllowsAntialiasing(true)
+        ctx.setShouldAntialias(true)
+        ctx.interpolationQuality = .high
+
+        // Exact circle-circle intersection crescent moon for razor-sharp, clean tips
+        let c1 = CGPoint(x: 116, y: 132)
+        let r1: CGFloat = 76
+        let c2 = CGPoint(x: 152, y: 150)
+        let r2: CGFloat = 64
+        let dx = c2.x - c1.x
+        let dy = c2.y - c1.y
+        let d = hypot(dx, dy)
+        let a = (r1 * r1 - r2 * r2 + d * d) / (2 * d)
+        let h = sqrt(max(0, r1 * r1 - a * a))
+        let mx = c1.x + a * dx / d
+        let my = c1.y + a * dy / d
+        let pTop = CGPoint(x: mx - h * dy / d, y: my + h * dx / d)
+        let pBot = CGPoint(x: mx + h * dy / d, y: my - h * dx / d)
+
+        let moon = CGMutablePath()
+        moon.addArc(
+            center: c1,
+            radius: r1,
+            startAngle: atan2(pTop.y - c1.y, pTop.x - c1.x),
+            endAngle: atan2(pBot.y - c1.y, pBot.x - c1.x),
+            clockwise: false
+        )
+        moon.addArc(
+            center: c2,
+            radius: r2,
+            startAngle: atan2(pBot.y - c2.y, pBot.x - c2.x),
+            endAngle: atan2(pTop.y - c2.y, pTop.x - c2.x),
+            clockwise: true
+        )
+        moon.closeSubpath()
+
+        ctx.saveGState()
+        ctx.addPath(moon)
+        ctx.clip()
+        let moonColors = [
+            CGColor(red: 1.0, green: 0.98, blue: 0.80, alpha: 1),
+            CGColor(red: 1.0, green: 0.86, blue: 0.34, alpha: 1),
+            CGColor(red: 0.88, green: 0.58, blue: 0.14, alpha: 1)
+        ] as CFArray
+        if let grad = CGGradient(colorsSpace: cs, colors: moonColors, locations: [0.0, 0.54, 1.0]) {
+            ctx.drawLinearGradient(
+                grad,
+                start: CGPoint(x: 56, y: 204),
+                end: CGPoint(x: 162, y: 66),
+                options: [.drawsBeforeStartLocation, .drawsAfterEndLocation]
+            )
+        }
+        ctx.restoreGState()
+
+        ctx.addPath(moon)
+        ctx.setStrokeColor(CGColor(red: 0.56, green: 0.34, blue: 0.06, alpha: 0.88))
+        ctx.setLineWidth(4.5)
+        ctx.setLineJoin(.round)
+        ctx.strokePath()
+
+        // Two tiny luminous firefly dots nestled inside the crescent curve
+        let fireflies: [(CGPoint, CGFloat, CGColor)] = [
+            (CGPoint(x: 156, y: 154), 11, CGColor(red: 0.68, green: 0.96, blue: 0.62, alpha: 1)),
+            (CGPoint(x: 186, y: 120), 8, CGColor(red: 1.0, green: 0.92, blue: 0.48, alpha: 1))
+        ]
+        for (pt, r, col) in fireflies {
+            let glowColors = [col, CGColor(red: 1, green: 1, blue: 0.7, alpha: 0)] as CFArray
+            if let glow = CGGradient(colorsSpace: cs, colors: glowColors, locations: [0, 1]) {
+                ctx.drawRadialGradient(
+                    glow,
+                    startCenter: pt,
+                    startRadius: 0,
+                    endCenter: pt,
+                    endRadius: r * 2.4,
+                    options: [.drawsBeforeStartLocation]
+                )
+            }
+            ctx.setFillColor(CGColor(red: 1, green: 1, blue: 0.94, alpha: 1))
+            ctx.fillEllipse(in: CGRect(x: pt.x - r * 0.55, y: pt.y - r * 0.55, width: r * 1.1, height: r * 1.1))
         }
 
         return ctx.makeImage()

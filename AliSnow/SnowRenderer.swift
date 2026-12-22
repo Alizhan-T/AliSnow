@@ -102,7 +102,7 @@ final class SnowRenderer: NSObject, MTKViewDelegate {
     /// Cache compiled shader library per GPU device so multi-display setups never recompile source redundantly.
     private static var cachedLibraryByDeviceID: [UInt64: (library: MTLLibrary, source: ShaderLoadSource)] = [:]
     private static var cachedSantaTextureByDeviceID: [UInt64: MTLTexture] = [:]
-    private static var cachedFestiveHatTextureByDeviceID: [UInt64: MTLTexture] = [:]
+    private static var cachedCursorTexturesByDeviceID: [UInt64: [SeasonalCursorTheme: MTLTexture]] = [:]
 
     let shaderLoadSource: ShaderLoadSource
 
@@ -120,7 +120,7 @@ final class SnowRenderer: NSObject, MTKViewDelegate {
     private let snowflakePipeline: MTLRenderPipelineState
     private let festiveCursorPipeline: MTLRenderPipelineState
     private let santaTexture: MTLTexture?
-    private let festiveHatTexture: MTLTexture?
+    private let seasonalCursorTextures: [SeasonalCursorTheme: MTLTexture]
 
     private let particleBuffer: MTLBuffer
     private let debrisBuffer: MTLBuffer
@@ -397,14 +397,17 @@ final class SnowRenderer: NSObject, MTKViewDelegate {
             self.santaTexture = tex
         }
 
-        if let cachedHat = Self.cachedFestiveHatTextureByDeviceID[device.registryID] {
-            self.festiveHatTexture = cachedHat
+        if let cachedMap = Self.cachedCursorTexturesByDeviceID[device.registryID] {
+            self.seasonalCursorTextures = cachedMap
         } else {
-            let tex = FestiveCursorSprite.makeTexture(device: device)
-            if let tex {
-                Self.cachedFestiveHatTextureByDeviceID[device.registryID] = tex
+            var textures: [SeasonalCursorTheme: MTLTexture] = [:]
+            for theme in SeasonalCursorTheme.allCases {
+                if let tex = FestiveCursorSprite.makeTexture(device: device, theme: theme) {
+                    textures[theme] = tex
+                }
             }
-            self.festiveHatTexture = tex
+            Self.cachedCursorTexturesByDeviceID[device.registryID] = textures
+            self.seasonalCursorTextures = textures
         }
 
         let initialSize = Self.resolveInitialViewportSize(for: mtkView)
@@ -708,41 +711,97 @@ final class SnowRenderer: NSObject, MTKViewDelegate {
         }
     }
 
-    /// Streams delicate snowflakes and festive New Year sparkles directly from the cursor pointer.
-    private func spawnCursorSnowAndSparkles(deltaTime dt: Float, scale: Float, emitSnow: Bool, emitSparkles: Bool) {
+    /// Streams weather-matched seasonal particles (snowflakes, umbrella droplets, sakura petals,
+    /// autumn leaves, or floating fireflies) and subtle accent sparkles directly from the cursor.
+    private func spawnCursorSnowAndSparkles(deltaTime dt: Float, scale: Float, emitPrimary: Bool, emitSparkles: Bool) {
         let start = festiveCursor.hasPreviousPointer ? festiveCursor.previousPointer : festiveCursor.pointer
         let end = festiveCursor.pointer
         let cursorVel = festiveCursor.velocity
 
-        if emitSnow {
+        if emitPrimary {
             let count = festiveCursor.snowFlakesToEmit(deltaTime: dt, scale: scale, motionScale: motionScale)
             for i in 0..<count {
                 let t = count > 1 ? (Float(i) + Float.random(in: 0...1)) / Float(count) : Float.random(in: 0...1)
-                let spawnAroundCrystal = snowflake.isVisible && Float.random(in: 0...1) < 0.28
+                let spawnAroundCrystal = isSnowMode && snowflake.isVisible && Float.random(in: 0...1) < 0.28
                 let basePos: SIMD2<Float>
-                if spawnAroundCrystal {
-                    basePos = snowflake.position + SIMD2<Float>(
-                        Float.random(in: -14...14),
+                let vel: SIMD2<Float>
+                let sizePt: Float
+                let life: Float
+                let style: Float
+
+                switch weatherMode {
+                case .snow, .blizzard:
+                    if spawnAroundCrystal {
+                        basePos = snowflake.position + SIMD2<Float>(
+                            Float.random(in: -14...14),
+                            Float.random(in: -8...12)
+                        ) * scale
+                    } else {
+                        basePos = start + (end - start) * t + SIMD2<Float>(
+                            Float.random(in: -10...18),
+                            Float.random(in: 2...16)
+                        ) * scale
+                    }
+                    let drift = SIMD2<Float>(Float.random(in: -44...44), Float.random(in: 28...86)) * scale
+                    vel = cursorVel * Float.random(in: 0.02...0.08) + drift
+                    sizePt = Float.random(in: 1.3...3.1)
+                    life = Float.random(in: 0.95...1.95)
+                    style = 1.0
+
+                case .rain, .storm:
+                    // Droplets drip off the left and right scallops of the mini umbrella canopy
+                    let side: Float = Bool.random() ? -1.0 : 1.0
+                    basePos = start + (end - start) * t + SIMD2<Float>(
+                        6.5 + side * Float.random(in: 7...13),
+                        Float.random(in: -9...(-4))
+                    ) * scale
+                    let fall = weatherMode == .storm ? Float.random(in: 110...210) : Float.random(in: 65...140)
+                    vel = cursorVel * 0.04 + SIMD2<Float>(side * Float.random(in: 8...32) + windStrength * 28, fall) * scale
+                    sizePt = Float.random(in: 1.4...2.6)
+                    life = Float.random(in: 0.55...1.05)
+                    style = 3.0
+
+                case .sakura:
+                    basePos = start + (end - start) * t + SIMD2<Float>(
+                        Float.random(in: -8...18),
                         Float.random(in: -8...12)
                     ) * scale
-                } else {
+                    let drift = SIMD2<Float>(Float.random(in: -48...48), Float.random(in: 16...54)) * scale
+                    vel = cursorVel * Float.random(in: 0.03...0.09) + drift
+                    sizePt = Float.random(in: 1.8...3.4)
+                    life = Float.random(in: 1.25...2.35)
+                    style = 4.0
+
+                case .autumn:
                     basePos = start + (end - start) * t + SIMD2<Float>(
-                        Float.random(in: -10...18),
-                        Float.random(in: 2...16)
+                        Float.random(in: -8...18),
+                        Float.random(in: -6...12)
                     ) * scale
+                    let drift = SIMD2<Float>(Float.random(in: -52...52), Float.random(in: 20...64)) * scale
+                    vel = cursorVel * Float.random(in: 0.03...0.09) + drift
+                    sizePt = Float.random(in: 2.0...3.8)
+                    life = Float.random(in: 1.25...2.30)
+                    style = 5.0
+
+                case .fireflies:
+                    basePos = start + (end - start) * t + SIMD2<Float>(
+                        Float.random(in: -10...20),
+                        Float.random(in: -14...10)
+                    ) * scale
+                    let drift = SIMD2<Float>(Float.random(in: -34...34), Float.random(in: -36...14)) * scale
+                    vel = cursorVel * Float.random(in: 0.02...0.07) + drift
+                    sizePt = Float.random(in: 1.6...3.2)
+                    life = Float.random(in: 1.10...2.20)
+                    style = 6.0
                 }
-                let drift = SIMD2<Float>(
-                    Float.random(in: -44...44),
-                    Float.random(in: 28...86)
-                ) * scale
-                let vel = cursorVel * Float.random(in: 0.02...0.08) + drift
+
                 spawnDebris(
                     position: basePos,
                     velocity: vel,
-                    sizePoints: Float.random(in: 1.3...3.1),
-                    life: Float.random(in: 0.95...1.95),
+                    sizePoints: sizePt,
+                    life: life,
                     canRedeposit: false,
-                    trailStyle: 1.0
+                    trailStyle: style
                 )
             }
         }
@@ -1110,7 +1169,7 @@ final class SnowRenderer: NSObject, MTKViewDelegate {
         let scale = Float(backingScaleCG)
         let showsSnowflake = cursorSnowflakeEnabled && isSnowMode
         let showsFestiveCursor = newYearCursorEnabled
-        let showsCursorSnowShower = isSnowMode && (cursorSnowflakeEnabled || newYearCursorEnabled)
+        let showsCursorTrail = showsFestiveCursor || (isSnowMode && cursorSnowflakeEnabled)
         let pointer = (cursorInteractionEnabled || showsSnowflake || showsFestiveCursor)
             ? currentMousePositionInPixels(in: view, scale: scale)
             : nil
@@ -1122,9 +1181,9 @@ final class SnowRenderer: NSObject, MTKViewDelegate {
                 motionScale: motionScale
             )
         }
-        if showsFestiveCursor || showsCursorSnowShower || festiveCursor.isVisible || festiveCursor.isHatVisible {
+        if showsFestiveCursor || showsCursorTrail || festiveCursor.isVisible || festiveCursor.isHatVisible {
             festiveCursor.step(
-                cursor: (showsFestiveCursor || showsCursorSnowShower) ? pointer : nil,
+                cursor: (showsFestiveCursor || showsCursorTrail) ? pointer : nil,
                 showHat: showsFestiveCursor,
                 deltaTime: dt,
                 scale: scale,
@@ -1166,7 +1225,7 @@ final class SnowRenderer: NSObject, MTKViewDelegate {
         spawnCursorSnowAndSparkles(
             deltaTime: dt,
             scale: scale,
-            emitSnow: showsCursorSnowShower,
+            emitPrimary: showsCursorTrail,
             emitSparkles: showsFestiveCursor
         )
         if cursorInteractionEnabled && simd_length_squared(mousePos - prevMouse) > 1.0 {
@@ -1368,16 +1427,18 @@ final class SnowRenderer: NSObject, MTKViewDelegate {
                 renderEncoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 6)
             }
 
-            if festiveCursor.isHatVisible, let hatTex = festiveHatTexture {
+            if festiveCursor.isHatVisible,
+               let cursorTex = seasonalCursorTextures[SeasonalCursorTheme.forMode(weatherMode)] {
                 var cursorUniforms = festiveCursor.uniforms(
                     viewportSize: viewportSize,
                     scale: scale,
                     contrastSoftness: contrastSoftness,
-                    time: elapsedTime
+                    time: elapsedTime,
+                    weatherMode: weatherMode
                 )
                 renderEncoder.setRenderPipelineState(festiveCursorPipeline)
                 renderEncoder.setVertexBytes(&cursorUniforms, length: MemoryLayout<FestiveCursorUniforms>.stride, index: 0)
-                renderEncoder.setFragmentTexture(hatTex, index: 0)
+                renderEncoder.setFragmentTexture(cursorTex, index: 0)
                 renderEncoder.setFragmentBytes(&cursorUniforms, length: MemoryLayout<FestiveCursorUniforms>.stride, index: 0)
                 renderEncoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 6)
             }

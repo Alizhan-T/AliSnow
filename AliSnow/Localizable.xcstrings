@@ -56,13 +56,13 @@
         }
       }
     },
-    "Adds a festive Santa hat, warm golden holiday glow, and twinkling sparkles around your cursor.": {
+    "Adds a seasonal charm (Santa hat, mini umbrella, sakura blossom, maple leaf, moon) and matching particle trail to your cursor.": {
       "extractionState": "manual",
       "localizations": {
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Украшает курсор новогодней шапкой Санты, тёплым золотым сиянием и мерцающими искрами."
+            "value": "Украшает курсор по сезону (шапка Санты, мини-зонтик, сакура, кленовый лист, луна) и добавляет тематический шлейф."
           }
         }
       }
@@ -628,17 +628,6 @@
         }
       }
     },
-    "New Year Cursor Vibe": {
-      "extractionState": "manual",
-      "localizations": {
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Новогодний курсор"
-          }
-        }
-      }
-    },
     "Night": {
       "extractionState": "manual",
       "localizations": {
@@ -855,6 +844,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "Санта расчищает глубокие сугробы внизу экрана. Его можно вызвать из строки меню."
+          }
+        }
+      }
+    },
+    "Seasonal Cursor": {
+      "extractionState": "manual",
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Сезонный курсор"
           }
         }
       }

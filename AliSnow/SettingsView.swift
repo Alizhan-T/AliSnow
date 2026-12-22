@@ -197,9 +197,9 @@ struct SettingsView: View {
                     .foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, alignment: .leading)
 
-                Toggle("New Year Cursor Vibe", isOn: $settings.newYearCursorEnabled)
+                Toggle("Seasonal Cursor", isOn: $settings.newYearCursorEnabled)
                     .accessibilityIdentifier("newYearCursor")
-                Text("Adds a festive Santa hat, warm golden holiday glow, and twinkling sparkles around your cursor.")
+                Text("Adds a seasonal charm (Santa hat, mini umbrella, sakura blossom, maple leaf, moon) and matching particle trail to your cursor.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, alignment: .leading)

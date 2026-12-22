@@ -489,12 +489,13 @@ final class RegressionTests: XCTestCase {
     // MARK: - Festive New Year Cursor & Cursor Snowfall
 
     func testFestiveCursorUniformsMatchShaderLayout() {
-        // float2 x3 (24) + float x6 (24) = 48 bytes, 8-byte alignment, matching Metal struct.
-        XCTAssertEqual(MemoryLayout<FestiveCursorUniforms>.stride, 48)
+        // float2 x3 (24) + float x6 (24) + uint x2 (8) = 56 bytes, 8-byte alignment, matching Metal struct.
+        XCTAssertEqual(MemoryLayout<FestiveCursorUniforms>.stride, 56)
         XCTAssertEqual(MemoryLayout<FestiveCursorUniforms>.offset(of: \.pointer), 8)
         XCTAssertEqual(MemoryLayout<FestiveCursorUniforms>.offset(of: \.hatSize), 16)
         XCTAssertEqual(MemoryLayout<FestiveCursorUniforms>.offset(of: \.tiltAngle), 24)
         XCTAssertEqual(MemoryLayout<FestiveCursorUniforms>.offset(of: \.speedFactor), 44)
+        XCTAssertEqual(MemoryLayout<FestiveCursorUniforms>.offset(of: \.weatherMode), 48)
     }
 
     @MainActor
@@ -538,11 +539,20 @@ final class RegressionTests: XCTestCase {
         XCTAssertEqual(calmSnow, 0)
         XCTAssertEqual(calm.tiltAngle, 0, accuracy: 0.0001)
 
-        // Procedural Santa hat sprite renders at expected dimensions.
-        let hat = FestiveCursorSprite.renderSantaHatImage(size: 256)
-        XCTAssertNotNil(hat)
-        XCTAssertEqual(hat?.width, 256)
-        XCTAssertEqual(hat?.height, 256)
+        // Every weather mode maps to its seasonal cursor theme and renders a crisp 256x256 sprite.
+        XCTAssertEqual(SeasonalCursorTheme.forMode(.snow), .santaHat)
+        XCTAssertEqual(SeasonalCursorTheme.forMode(.blizzard), .santaHat)
+        XCTAssertEqual(SeasonalCursorTheme.forMode(.rain), .rainUmbrella)
+        XCTAssertEqual(SeasonalCursorTheme.forMode(.storm), .stormUmbrella)
+        XCTAssertEqual(SeasonalCursorTheme.forMode(.sakura), .sakuraBlossom)
+        XCTAssertEqual(SeasonalCursorTheme.forMode(.autumn), .autumnLeaf)
+        XCTAssertEqual(SeasonalCursorTheme.forMode(.fireflies), .firefliesMoon)
+        for theme in SeasonalCursorTheme.allCases {
+            let img = FestiveCursorSprite.renderImage(for: theme, size: 256)
+            XCTAssertNotNil(img, "Expected sprite image for \(theme)")
+            XCTAssertEqual(img?.width, 256)
+            XCTAssertEqual(img?.height, 256)
+        }
 
         // AppSettings persistence for newYearCursorEnabled.
         let suiteName = "com.alisnow.tests.\(UUID().uuidString)"
@@ -575,9 +585,18 @@ final class RegressionTests: XCTestCase {
             position: SIMD2(400, 100), velocity: .zero, size: 3, life: 1.5, maxLife: 1.5,
             colorVariant: 0.5, rotation: 0, spinSpeed: 0, canRedeposit: 0, trailStyle: 1.0
         )
+        let raindrop = SnowDebris(
+            position: SIMD2(500, 100), velocity: .zero, size: 2, life: 1.0, maxLife: 1.0,
+            colorVariant: 0.5, rotation: 0, spinSpeed: 0, canRedeposit: 0, trailStyle: 3.0
+        )
+        let sakuraPetal = SnowDebris(
+            position: SIMD2(600, 100), velocity: .zero, size: 3, life: 1.5, maxLife: 1.5,
+            colorVariant: 0.5, rotation: 0, spinSpeed: 0, canRedeposit: 0, trailStyle: 4.0
+        )
+        let items = [clump, cursorFlake, raindrop, sakuraPetal]
         let debrisBuf = try XCTUnwrap(device.makeBuffer(
-            bytes: [clump, cursorFlake],
-            length: MemoryLayout<SnowDebris>.stride * 2,
+            bytes: items,
+            length: MemoryLayout<SnowDebris>.stride * items.count,
             options: .storageModeShared
         ))
         let dummyObs = try XCTUnwrap(device.makeBuffer(length: MemoryLayout<ObstacleRect>.stride, options: .storageModeShared))
@@ -590,7 +609,7 @@ final class RegressionTests: XCTestCase {
             deltaTime: 1.0 / 30, time: 1, windStrength: 0, cursorRadius: 18, cursorEnabled: 0, backingScale: 1,
             lightningFlash: 0, accumulationEnabled: 0, eyeComfort: 0, readingFocusStrength: 0, motionScale: 1,
             contrastSoftness: 0, santaActive: 0, santaCenterX: 0, santaDirection: 1, windowTopsEnabled: 0,
-            debrisCount: 2, particleCount: 0, weatherMode: 0, obstacleCount: 0, heightmapBins: 1
+            debrisCount: UInt32(items.count), particleCount: 0, weatherMode: 0, obstacleCount: 0, heightmapBins: 1
         )
         let cmd = try XCTUnwrap(queue.makeCommandBuffer())
         let enc = try XCTUnwrap(cmd.makeComputeCommandEncoder())
@@ -601,7 +620,7 @@ final class RegressionTests: XCTestCase {
         enc.setBuffer(dummyFloor, offset: 0, index: 3)
         enc.setBuffer(dummyCap, offset: 0, index: 4)
         enc.setBuffer(dummySmooth, offset: 0, index: 5)
-        enc.dispatchThreads(MTLSize(width: 2, height: 1, depth: 1), threadsPerThreadgroup: MTLSize(width: 2, height: 1, depth: 1))
+        enc.dispatchThreads(MTLSize(width: items.count, height: 1, depth: 1), threadsPerThreadgroup: MTLSize(width: items.count, height: 1, depth: 1))
         enc.endEncoding()
         cmd.commit()
         cmd.waitUntilCompleted()
@@ -609,6 +628,8 @@ final class RegressionTests: XCTestCase {
 
         let out = debrisBuf.contents().assumingMemoryBound(to: SnowDebris.self)
         XCTAssertGreaterThan(out[0].velocity.y, out[1].velocity.y * 4.0, "Cursor snow trail should float gently compared to heavy clumps")
+        XCTAssertGreaterThan(out[2].velocity.y, out[1].velocity.y * 2.0, "Umbrella raindrops should fall faster than snowflakes")
+        XCTAssertLessThan(out[3].velocity.y, out[1].velocity.y, "Sakura petals should flutter more gently than snow")
         XCTAssertGreaterThan(out[1].velocity.y, 0, "Cursor snow trail should still drift downward")
     }
 

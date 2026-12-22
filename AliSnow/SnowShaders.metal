@@ -43,7 +43,7 @@ struct SnowDebris {
     float rotation;
     float spinSpeed;
     float canRedeposit;  // 1.0 = window avalanche chunks pile onto lower windows/ground; 0.0 = cursor/plow spray
-    float trailStyle;    // 0.0 = physical clump/spray, 1.0 = floating cursor snowflake, 2.0 = festive New Year sparkle
+    float trailStyle;    // 0 = clump, 1 = snow, 2 = sparkle, 3 = raindrop, 4 = sakura petal, 5 = autumn leaf, 6 = firefly
 };
 
 struct WeatherUniforms {
@@ -637,12 +637,36 @@ kernel void updateDebris(
     float dt = clamp(u.deltaTime, 0.0001, 0.05);
     float s = max(u.backingScale, 1.0);
 
-    // Physics tuned by debris style: floating cursor snow & festive sparkles vs. heavier clumps
-    if (d.trailStyle > 1.5) {
+    // Physics tuned by debris style: seasonal cursor trails vs. heavier physical clumps
+    if (d.trailStyle > 5.5) {
+        // Floating firefly motes: gently rise and wander
+        d.velocity.y += (-18.0 + cos(u.time * 2.8 + d.colorVariant * 17.0 + float(id)) * 22.0) * s * dt;
+        d.velocity.x += (u.windStrength * 14.0 + sin(u.time * 2.6 + d.colorVariant * 21.0 + float(id) * 0.9) * 34.0) * s * dt;
+        d.velocity *= exp(-2.6 * dt);
+    } else if (d.trailStyle > 4.5) {
+        // Gliding autumn leaves
+        d.velocity.y += 64.0 * s * dt;
+        float glide = sin(u.time * 2.8 + d.colorVariant * 19.0 + float(id) * 0.7) * 60.0;
+        d.velocity.x += (u.windStrength * 44.0 + glide) * s * dt;
+        d.velocity *= exp(-2.0 * dt);
+    } else if (d.trailStyle > 3.5) {
+        // Fluttering cherry blossom petals
+        d.velocity.y += 52.0 * s * dt;
+        float flutter = sin(u.time * 3.3 + d.colorVariant * 23.0 + float(id) * 0.8) * 56.0;
+        d.velocity.x += (u.windStrength * 42.0 + flutter) * s * dt;
+        d.velocity *= exp(-2.4 * dt);
+    } else if (d.trailStyle > 2.5) {
+        // Rain & storm droplets dripping off the mini umbrella
+        d.velocity.y += 260.0 * s * dt;
+        d.velocity.x += u.windStrength * 52.0 * s * dt;
+        d.velocity *= exp(-1.1 * dt);
+    } else if (d.trailStyle > 1.5) {
+        // Seasonal twinkling star glints
         d.velocity.y += 38.0 * s * dt;
         d.velocity.x += (u.windStrength * 24.0 + sin(u.time * 4.5 + d.colorVariant * 23.0 + float(id)) * 26.0) * s * dt;
         d.velocity *= exp(-2.8 * dt);
     } else if (d.trailStyle > 0.5) {
+        // Delicate floating cursor snowflakes
         d.velocity.y += 82.0 * s * dt;
         float flutter = sin(u.time * 3.4 + d.colorVariant * 19.0 + float(id) * 0.73) * 44.0;
         d.velocity.x += (u.windStrength * 38.0 + flutter) * s * dt;
@@ -1222,10 +1246,21 @@ vertex DebrisVertexOut debrisVertex(
     float s = max(u.backingScale, 1.0);
     float pxSize = max(d.size * s, 1.5) + 0.75;
     float2 local = quadOffsets[vid];
-    float c = cos(d.rotation);
-    float sn = sin(d.rotation);
+    float angle = d.rotation;
     float2 extent;
-    if (d.trailStyle > 1.5) {
+    if (d.trailStyle > 5.5) {
+        extent = float2(pxSize * 1.80);
+        angle = 0.0;
+    } else if (d.trailStyle > 4.5) {
+        float flip = 0.48 + 0.52 * abs(cos(u.time * 2.0 + d.colorVariant * 12.0));
+        extent = float2(pxSize * 1.60, pxSize * 1.30 * flip);
+    } else if (d.trailStyle > 3.5) {
+        float flip = 0.45 + 0.55 * abs(cos(u.time * 2.4 + d.colorVariant * 14.0));
+        extent = float2(pxSize * 1.48, pxSize * 1.18 * flip);
+    } else if (d.trailStyle > 2.5) {
+        extent = float2(max(pxSize * 0.58, 1.4), pxSize * 1.55);
+        angle = atan2(d.velocity.x, max(d.velocity.y, 1.0)) * -0.5;
+    } else if (d.trailStyle > 1.5) {
         extent = float2(pxSize * 1.65);
     } else if (d.trailStyle > 0.5) {
         float crystalBoost = (d.colorVariant < 0.62) ? 1.55 : 1.20;
@@ -1234,6 +1269,8 @@ vertex DebrisVertexOut debrisVertex(
         // Slightly irregular organic snow clump aspect ratio
         extent = float2(pxSize * 1.12, pxSize * 0.88);
     }
+    float c = cos(angle);
+    float sn = sin(angle);
     float2 scaled = local * extent;
     float2 rotated = float2(scaled.x * c - scaled.y * sn, scaled.x * sn + scaled.y * c);
 
@@ -1255,7 +1292,77 @@ fragment float4 debrisFragment(
 
     float comfortAlpha = 1.0 - clamp(u.eyeComfort * 0.32 + u.contrastSoftness * 0.16, 0.0, 0.48);
 
-    // 1. Festive New Year twinkling 4-point star sparkle
+    // 1. Dreamy firefly orbs drifting from crescent moon cursor
+    if (in.trailStyle > 5.5) {
+        float r = length(in.uv);
+        float pulse = 0.55 + 0.45 * sin(in.twinklePhase * 0.55);
+        float core = crispStep(0.34, r);
+        float rim = crispStep(0.76, r) * 0.36;
+        float fadeIn = smoothstep(1.0, 0.82, in.lifeFrac);
+        float fadeOut = smoothstep(0.0, 0.35, in.lifeFrac);
+        float a = clamp(max(core, rim), 0.0, 1.0) * pulse * fadeIn * fadeOut * 0.90 * comfortAlpha;
+        if (a < 0.008) discard_fragment();
+        float3 col = mix(float3(0.98, 0.88, 0.42), float3(0.66, 0.95, 0.58), smoothstep(0.55, 0.95, in.colorVariant));
+        col = mix(col, float3(1.0, 0.99, 0.92), core * 0.65);
+        col = applyComfortColor(col, u.eyeComfort, u.contrastSoftness);
+        return linearPremul(col, a);
+    }
+
+    // 2. Mini autumn leaves gliding from the maple leaf cursor
+    if (in.trailStyle > 4.5) {
+        float2 p = in.uv;
+        float widthProfile = max(0.05, 1.0 - p.y * p.y);
+        float lobe = 1.0 + 0.16 * sin(p.y * 7.5);
+        float dist = max(abs(p.x) / (widthProfile * 0.68 * lobe), abs(p.y));
+        float edge = crispStep(0.86, dist);
+        if (edge < 0.005) discard_fragment();
+        float vein = crispStep(0.04, abs(p.x));
+        float3 gold = float3(0.98, 0.76, 0.24);
+        float3 amber = float3(0.94, 0.46, 0.15);
+        float3 crimson = float3(0.78, 0.22, 0.16);
+        float3 col = (in.colorVariant < 0.5)
+            ? mix(gold, amber, in.colorVariant * 2.0)
+            : mix(amber, crimson, (in.colorVariant - 0.5) * 2.0);
+        col = mix(col, col * 0.74, vein * 0.35);
+        col = applyComfortColor(col, u.eyeComfort, u.contrastSoftness);
+        float fadeIn = smoothstep(1.0, 0.88, in.lifeFrac);
+        float fadeOut = smoothstep(0.0, 0.32, in.lifeFrac);
+        return linearPremul(col, edge * fadeIn * fadeOut * 0.90 * comfortAlpha);
+    }
+
+    // 3. Cherry blossom petals fluttering from the sakura cursor
+    if (in.trailStyle > 3.5) {
+        float2 p = in.uv;
+        p.x *= 1.16;
+        float notch = smoothstep(0.32, 0.95, p.y) * 0.22 * (1.0 - smoothstep(0.0, 0.30, abs(p.x)));
+        float d = length(float2(p.x, (p.y + 0.08) * 0.92)) + notch;
+        float edge = crispStep(0.84, d);
+        if (edge < 0.005) discard_fragment();
+        float innerShade = 1.0 - clamp(d / 0.84, 0.0, 1.0);
+        float3 col = mix(float3(0.98, 0.64, 0.78), float3(1.0, 0.93, 0.96), clamp(in.colorVariant * 0.50 + innerShade * 0.50, 0.0, 1.0));
+        col = applyComfortColor(col, u.eyeComfort, u.contrastSoftness);
+        float fadeIn = smoothstep(1.0, 0.88, in.lifeFrac);
+        float fadeOut = smoothstep(0.0, 0.32, in.lifeFrac);
+        return linearPremul(col, edge * fadeIn * fadeOut * 0.88 * comfortAlpha);
+    }
+
+    // 4. Crisp rain / storm teardrops dripping off the mini umbrella
+    if (in.trailStyle > 2.5) {
+        float along = saturate(in.uv.y * 0.5 + 0.5);
+        float radius = mix(0.14, 0.62, along);
+        float d = length(float2(in.uv.x, max(in.uv.y - 0.42, 0.0) * 1.9)) - radius;
+        float mask = crispStep(0.0, d) * smoothstep(0.0, 0.45, along);
+        if (mask < 0.008) discard_fragment();
+        float fadeIn = smoothstep(1.0, 0.90, in.lifeFrac);
+        float fadeOut = smoothstep(0.0, 0.35, in.lifeFrac);
+        float3 baseCol = (in.mode == MODE_STORM)
+            ? mix(float3(0.56, 0.68, 0.98), float3(0.92, 0.96, 1.0), along * along)
+            : mix(float3(0.48, 0.78, 0.98), float3(0.92, 0.97, 1.0), along * along);
+        baseCol = applyComfortColor(baseCol, u.eyeComfort, u.contrastSoftness);
+        return linearPremul(baseCol, mask * fadeIn * fadeOut * 0.80 * comfortAlpha);
+    }
+
+    // 5. Seasonal twinkling 4-point star sparkle
     if (in.trailStyle > 1.5) {
         float2 p = abs(in.uv);
         float armH = exp(-p.y * 12.0) * exp(-p.x * 2.6);
@@ -1269,7 +1376,21 @@ fragment float4 debrisFragment(
         if (a < 0.008) discard_fragment();
 
         float3 col;
-        if (in.colorVariant < 0.58) {
+        if (in.mode == MODE_RAIN) {
+            col = mix(float3(0.68, 0.88, 1.0), float3(1.0, 1.0, 1.0), core);
+        } else if (in.mode == MODE_STORM) {
+            col = (in.colorVariant < 0.55)
+                ? mix(float3(1.0, 0.92, 0.42), float3(1.0, 1.0, 0.94), core)
+                : mix(float3(0.62, 0.82, 1.0), float3(1.0, 1.0, 1.0), core);
+        } else if (in.mode == MODE_SAKURA) {
+            col = mix(float3(1.0, 0.76, 0.88), float3(1.0, 0.97, 0.98), core);
+        } else if (in.mode == MODE_AUTUMN) {
+            col = mix(float3(1.0, 0.76, 0.28), float3(1.0, 0.95, 0.76), core);
+        } else if (in.mode == MODE_FIREFLIES) {
+            col = (in.colorVariant < 0.6)
+                ? mix(float3(1.0, 0.90, 0.44), float3(1.0, 0.99, 0.90), core)
+                : mix(float3(0.68, 0.96, 0.62), float3(0.96, 1.0, 0.94), core);
+        } else if (in.colorVariant < 0.58) {
             col = mix(float3(1.0, 0.82, 0.32), float3(1.0, 0.96, 0.78), core);
         } else if (in.colorVariant < 0.82) {
             col = mix(float3(0.76, 0.92, 1.0), float3(1.0, 1.0, 1.0), core);
@@ -1586,19 +1707,21 @@ fragment float4 cursorSnowflakeFragment(
     return combined;
 }
 
-// MARK: - New Year Festive Cursor (Santa Hat + Holiday Glow + Twinkling Stars)
+// MARK: - Seasonal Cursor Charm (Santa Hat, Mini Umbrella, Sakura, Maple Leaf, Crescent Moon)
 
 // Layout must match `FestiveCursorUniforms` in CursorSnowflake.swift.
 struct FestiveCursorUniforms {
     float2 viewportSize;
     float2 pointer;          // Live cursor tip in pixels (top-left origin)
-    float2 hatSize;          // Hat quad dimensions in pixels
+    float2 hatSize;          // Charm quad dimensions in pixels
     float tiltAngle;         // Dynamic sway tilt in radians
     float visibility;        // 0..1 smooth fade
     float time;
     float contrastSoftness;
     float backingScale;
     float speedFactor;
+    uint weatherMode;
+    uint pad;
 };
 
 struct FestiveCursorVertexOut {
@@ -1623,7 +1746,7 @@ vertex FestiveCursorVertexOut festiveCursorVertex(
     }
 
     float s = max(u.backingScale, 1.0);
-    float2 relPt = float2(6.0, -7.0) + corners[vid] * float2(22.0, 22.0);
+    float2 relPt = float2(6.5, -7.5) + corners[vid] * float2(25.0, 25.0);
     float2 pixel = u.pointer + relPt * s;
     out.position = float4(toNDC(pixel, u.viewportSize), 0.0, 1.0);
     out.relPt = relPt;
@@ -1650,13 +1773,49 @@ fragment float4 festiveCursorFragment(
     float2 hatSizePt = u.hatSize / s;
     float2 rel = in.relPt;
 
-    // 1. Crisp Santa hat perched snugly on the cursor's top crown with subtle motion sway
-    float2 hatPivot = float2(4.2, -1.6);
+    // Mode-tailored anchor so every seasonal charm crowns the pointer without covering the (0,0) click tip
+    float2 hatPivot;
+    float2 uvAnchor;
+    float2 starPos1;
+    float2 starPos2;
+    float3 glintColor;
+    if (u.weatherMode == MODE_RAIN || u.weatherMode == MODE_STORM) {
+        hatPivot = float2(6.5, -1.0);
+        uvAnchor = float2(0.46, 0.80);
+        starPos1 = float2(0.76, 0.32);
+        starPos2 = float2(0.28, 0.26);
+        glintColor = (u.weatherMode == MODE_STORM) ? float3(1.0, 0.94, 0.56) : float3(0.76, 0.92, 1.0);
+    } else if (u.weatherMode == MODE_SAKURA) {
+        hatPivot = float2(6.2, -3.2);
+        uvAnchor = float2(0.46, 0.70);
+        starPos1 = float2(0.74, 0.28);
+        starPos2 = float2(0.26, 0.34);
+        glintColor = float3(1.0, 0.86, 0.94);
+    } else if (u.weatherMode == MODE_AUTUMN) {
+        hatPivot = float2(5.6, -2.8);
+        uvAnchor = float2(0.44, 0.74);
+        starPos1 = float2(0.50, 0.14);
+        starPos2 = float2(0.78, 0.42);
+        glintColor = float3(1.0, 0.88, 0.48);
+    } else if (u.weatherMode == MODE_FIREFLIES) {
+        hatPivot = float2(6.2, -3.5);
+        uvAnchor = float2(0.46, 0.70);
+        starPos1 = float2(0.62, 0.39);
+        starPos2 = float2(0.73, 0.53);
+        glintColor = float3(0.84, 1.0, 0.74);
+    } else {
+        hatPivot = float2(4.2, -1.6);
+        uvAnchor = float2(0.40, 0.74);
+        starPos1 = float2(0.86, 0.44);
+        starPos2 = float2(0.24, 0.30);
+        glintColor = float3(1.0, 0.94, 0.68);
+    }
+
     float2 delta = rel - hatPivot;
     float cs = cos(-u.tiltAngle);
     float sn = sin(-u.tiltAngle);
     float2 rotated = float2(delta.x * cs - delta.y * sn, delta.x * sn + delta.y * cs);
-    float2 hatUV = float2(0.40, 0.74) + rotated / max(hatSizePt, float2(1.0));
+    float2 hatUV = uvAnchor + rotated / max(hatSizePt, float2(1.0));
 
     constexpr sampler hatSampler(mag_filter::linear, min_filter::linear, address::clamp_to_edge);
     float4 hatCol = float4(0.0);
@@ -1664,13 +1823,13 @@ fragment float4 festiveCursorFragment(
         hatCol = hatTexture.sample(hatSampler, hatUV) * fade;
     }
 
-    // 2. Two crisp twinkling New Year golden star glints near the pom-pom and upper hat curve (no muddy halo)
+    // Two subtle crisp twinkling accent glints matched to the current season
     float twinkle1 = pow(0.5 + 0.5 * sin(u.time * 3.4 + 0.4), 4.0);
     float twinkle2 = pow(0.5 + 0.5 * sin(u.time * 2.7 + 2.8), 4.0);
-    float star1 = holidayStar4((hatUV - float2(0.86, 0.44)) * hatSizePt, 3.6) * (0.25 + 0.75 * twinkle1);
-    float star2 = holidayStar4((hatUV - float2(0.24, 0.30)) * hatSizePt, 2.8) * (0.20 + 0.80 * twinkle2);
+    float star1 = holidayStar4((hatUV - starPos1) * hatSizePt, 3.4) * (0.25 + 0.75 * twinkle1);
+    float star2 = holidayStar4((hatUV - starPos2) * hatSizePt, 2.6) * (0.20 + 0.80 * twinkle2);
     float starIntensity = min(1.0, star1 + star2 * 0.85);
-    float4 starCol = linearPremul(float3(1.0, 0.94, 0.68), starIntensity * 0.88 * fade);
+    float4 starCol = linearPremul(glintColor, starIntensity * 0.85 * fade);
 
     float4 combined = hatCol;
     combined.rgb += starCol.rgb;
