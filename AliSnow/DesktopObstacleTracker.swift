@@ -300,7 +300,17 @@ enum DesktopObstacleScanner {
         if includeWindowTops {
             let windowItems = cachedWindows ?? scanWindows(ownProcessID: ownProcessID).windows
             var addedWindows = 0
+            // Windows arrive in front-to-back z-order; track frontmost frames so completely hidden
+            // background windows never inject phantom snow ledges or Reading Focus splits.
+            var occludingFrames: [CGRect] = []
+            occludingFrames.reserveCapacity(min(windowItems.count, maxWindowsPerDisplay))
             for item in windowItems where results.count < maxObstacles && addedWindows < maxWindowsPerDisplay {
+                let clipped = item.rect.intersection(screenQuartzRect)
+                guard !clipped.isNull, clipped.width >= 24, clipped.height >= 20 else { continue }
+                if occludingFrames.contains(where: { $0.contains(clipped) }) {
+                    continue
+                }
+                occludingFrames.append(clipped)
                 if let local = convertQuartzRectToMetalPixels(
                     quartzRect: item.rect,
                     screenQuartzRect: screenQuartzRect,
@@ -362,7 +372,7 @@ enum DesktopObstacleScanner {
         let localY = clipped.origin.y - screenQuartzRect.origin.y
         if isDesktopIcon {
             guard quartzRect.minY >= screenQuartzRect.minY else { return nil }
-        } else if localY < 26 || localY > screenQuartzRect.height - 20 {
+        } else if localY < 22 || localY > screenQuartzRect.height - 20 {
             return nil
         }
 

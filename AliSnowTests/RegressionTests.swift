@@ -365,7 +365,7 @@ final class RegressionTests: XCTestCase {
     }
 
     @MainActor
-    func testSnowflakeSettingDefaultsOnAndPersists() {
+    func testSnowflakeSettingDefaultsOffAndPersists() {
         let suiteName = "com.alisnow.tests.\(UUID().uuidString)"
         guard let defaults = UserDefaults(suiteName: suiteName) else {
             return XCTFail("Could not create isolated UserDefaults suite")
@@ -373,11 +373,11 @@ final class RegressionTests: XCTestCase {
         defer { defaults.removePersistentDomain(forName: suiteName) }
 
         let settings = AppSettings(defaults: defaults, syncLaunchAtLogin: false)
-        XCTAssertTrue(settings.cursorSnowflakeEnabled)
-        settings.cursorSnowflakeEnabled = false
-        XCTAssertFalse(AppSettings(defaults: defaults, syncLaunchAtLogin: false).cursorSnowflakeEnabled)
+        XCTAssertFalse(settings.cursorSnowflakeEnabled)
+        settings.cursorSnowflakeEnabled = true
+        XCTAssertTrue(AppSettings(defaults: defaults, syncLaunchAtLogin: false).cursorSnowflakeEnabled)
         settings.resetDefaults()
-        XCTAssertTrue(settings.cursorSnowflakeEnabled)
+        XCTAssertFalse(settings.cursorSnowflakeEnabled)
     }
 
     func testFadingOutObstaclesIgnoreCollisionsAndClearCapsInCompiledKernels() throws {
@@ -512,8 +512,8 @@ final class RegressionTests: XCTestCase {
             idleSnow += cursor.snowFlakesToEmit(deltaTime: 1.0 / 60.0, scale: 2)
             idleSparkles += cursor.festiveSparklesToEmit(deltaTime: 1.0 / 60.0, scale: 2)
         }
-        XCTAssertGreaterThan(idleSnow, 6, "Snow should gently fall from the cursor even when resting")
-        XCTAssertGreaterThan(idleSparkles, 1)
+        XCTAssertGreaterThanOrEqual(idleSnow, 4, "Snow should gently fall from the cursor even when resting")
+        XCTAssertGreaterThanOrEqual(idleSparkles, 1)
 
         // Moving pointer ramps up snowfall and tilts the Santa hat into motion.
         var movingSnow = 0
@@ -610,5 +610,62 @@ final class RegressionTests: XCTestCase {
         let out = debrisBuf.contents().assumingMemoryBound(to: SnowDebris.self)
         XCTAssertGreaterThan(out[0].velocity.y, out[1].velocity.y * 4.0, "Cursor snow trail should float gently compared to heavy clumps")
         XCTAssertGreaterThan(out[1].velocity.y, 0, "Cursor snow trail should still drift downward")
+    }
+
+    func testSnowfallStaysUniformBelowWindowLedges() throws {
+        guard let device = MTLCreateSystemDefaultDevice() else { throw XCTSkip("Metal device unavailable") }
+        let library = try shaderLibrary(on: device)
+        let updatePipeline = try device.makeComputePipelineState(function: XCTUnwrap(library.makeFunction(name: "updateWeather")))
+        let queue = try XCTUnwrap(device.makeCommandQueue())
+
+        // 5 foreground flakes crossing a window top edge: only id % 5 == 0 lands; the rest continue falling evenly below.
+        let particles = (0..<5).map { idx in
+            WeatherParticle(
+                position: SIMD2<Float>(Float(150 + idx * 80), 99), velocity: SIMD2<Float>(0, 120),
+                size: 3, depth: 0.9, phase: 0, alpha: 1, rotation: 0, spinSpeed: 0,
+                colorVariant: 0.2, splashTimer: 0
+            )
+        }
+        var uniforms = WeatherUniforms(
+            viewportSize: .init(800, 600), mousePosition: .zero, prevMousePosition: .zero, mouseVelocity: .zero,
+            deltaTime: 1.0 / 30, time: 1, windStrength: 0, cursorRadius: 0, cursorEnabled: 0, backingScale: 1,
+            lightningFlash: 0, accumulationEnabled: 1, eyeComfort: 0, readingFocusStrength: 1, motionScale: 1,
+            contrastSoftness: 0, santaActive: 0, santaCenterX: 0, santaDirection: 1, windowTopsEnabled: 1,
+            debrisCount: 0, particleCount: 5, weatherMode: 0, obstacleCount: 1, heightmapBins: 1
+        )
+        var window = ObstacleRect(bounds: SIMD4<Float>(0, 100, 800, 400), kind: 0, weight: 1.0)
+        let particleBuf = try XCTUnwrap(device.makeBuffer(
+            bytes: particles,
+            length: MemoryLayout<WeatherParticle>.stride * particles.count,
+            options: .storageModeShared
+        ))
+        let floorBuf = try XCTUnwrap(device.makeBuffer(length: 4, options: .storageModeShared))
+        let capBuf = try XCTUnwrap(device.makeBuffer(length: 4, options: .storageModeShared))
+        let smoothBuf = try XCTUnwrap(device.makeBuffer(length: 4, options: .storageModeShared))
+        memset(floorBuf.contents(), 0, 4)
+        memset(capBuf.contents(), 0, 4)
+        memset(smoothBuf.contents(), 0, 4)
+
+        let cmd = try XCTUnwrap(queue.makeCommandBuffer())
+        let enc = try XCTUnwrap(cmd.makeComputeCommandEncoder())
+        enc.setComputePipelineState(updatePipeline)
+        enc.setBuffer(particleBuf, offset: 0, index: 0)
+        enc.setBytes(&uniforms, length: MemoryLayout<WeatherUniforms>.stride, index: 1)
+        enc.setBytes(&window, length: MemoryLayout<ObstacleRect>.stride, index: 2)
+        enc.setBuffer(floorBuf, offset: 0, index: 3)
+        enc.setBuffer(capBuf, offset: 0, index: 4)
+        enc.setBuffer(smoothBuf, offset: 0, index: 5)
+        enc.dispatchThreads(MTLSize(width: 5, height: 1, depth: 1), threadsPerThreadgroup: MTLSize(width: 5, height: 1, depth: 1))
+        enc.endEncoding()
+        cmd.commit()
+        cmd.waitUntilCompleted()
+        XCTAssertNil(cmd.error)
+
+        let out = particleBuf.contents().assumingMemoryBound(to: WeatherParticle.self)
+        XCTAssertGreaterThan(capBuf.contents().load(as: UInt32.self), 0, "Window cap should still accumulate snow")
+        XCTAssertLessThan(out[0].position.y, 0, "Landed flake respawns above the viewport")
+        for idx in 1..<5 {
+            XCTAssertGreaterThan(out[idx].position.y, 100, "Remaining 80% of foreground flakes continue past window top edge")
+        }
     }
 }

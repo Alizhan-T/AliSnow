@@ -472,4 +472,32 @@ final class AliSnowLogicTests: XCTestCase {
             screenQuartzRect: primary.quartzRect
         ))
     }
+
+    func testScanObstaclesCullsHiddenBackgroundWindows() {
+        let screen = ScreenDisplaySnapshot(
+            screenFrame: CGRect(x: 0, y: 0, width: 1440, height: 900),
+            primaryScreenHeight: 900,
+            backingScale: 2
+        )
+        let frontWindow = VisibleWindowInfo(
+            windowID: 10,
+            rect: CGRect(x: 0, y: 24, width: 1440, height: 876),
+            ownerName: "Editor"
+        )
+        let hiddenBehind = VisibleWindowInfo(
+            windowID: 20,
+            rect: CGRect(x: 240, y: 60, width: 1100, height: 700),
+            ownerName: "Terminal"
+        )
+
+        let obstacles = DesktopObstacleScanner.scanObstacles(
+            for: screen,
+            includeDesktopFolders: false,
+            includeWindowTops: true,
+            ownProcessID: 0,
+            cachedFolderRects: [],
+            cachedWindows: [frontWindow, hiddenBehind]
+        )
+        XCTAssertEqual(obstacles.map(\.id), [10], "Completely occluded background window should not inject phantom ledges or Reading Focus splits")
+    }
 }

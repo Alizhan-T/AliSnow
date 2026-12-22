@@ -221,7 +221,7 @@ static inline float computeReadingFocusFade(
         maxCoverage = max(maxCoverage, coverage);
     }
 
-    float minOpacity = mix(1.0, 0.14, clamp(readingFocusStrength, 0.0, 1.0));
+    float minOpacity = mix(1.0, 0.32, clamp(readingFocusStrength, 0.0, 1.0));
     return mix(1.0, minOpacity, maxCoverage);
 }
 
@@ -402,7 +402,10 @@ kernel void updateWeather(
     p.position += p.velocity * dt;
 
     // Sweep the full step so a fast drop at 30 FPS hits the first surface it crosses.
-    if (u.accumulationEnabled > 0.5 && mode != MODE_FIREFLIES && (mode == MODE_RAIN || p.depth > 0.42) && p.velocity.y > 0.0) {
+    // Only a uniform depth-plane fraction lands on ledges so snowfall stays completely even beneath open windows.
+    bool waterMode = (mode == MODE_RAIN || mode == MODE_STORM);
+    bool canLandOnLedge = waterMode ? ((id % 2u) == 0u) : ((id % 5u) == 0u && p.depth > 0.42);
+    if (u.accumulationEnabled > 0.5 && mode != MODE_FIREFLIES && canLandOnLedge && p.velocity.y > 0.0) {
         uint hit = u.obstacleCount;
         float firstT = 2.0;
         float2 travel = p.position - prevPos;
@@ -420,9 +423,8 @@ kernel void updateWeather(
         }
         if (hit < u.obstacleCount) {
             float x = prevPos.x + firstT * travel.x;
-            bool water = mode == MODE_RAIN || mode == MODE_STORM;
-            depositOnCap(obstacleCaps, hit, obstacles[hit], x, water ? 0.014 : 0.0095, u);
-            if (water) {
+            depositOnCap(obstacleCaps, hit, obstacles[hit], x, waterMode ? 0.024 : 0.034, u);
+            if (waterMode) {
                 p.position = float2(x, obstacles[hit].bounds.y - s);
                 p.splashTimer = 1.0;
                 float spread = hash11(float(id) * 3.1 + u.time * 17.0) * 2.0 - 1.0;
@@ -1621,7 +1623,7 @@ vertex FestiveCursorVertexOut festiveCursorVertex(
     }
 
     float s = max(u.backingScale, 1.0);
-    float2 relPt = float2(7.0, -4.0) + corners[vid] * float2(30.0, 32.0);
+    float2 relPt = float2(6.0, -7.0) + corners[vid] * float2(22.0, 22.0);
     float2 pixel = u.pointer + relPt * s;
     out.position = float4(toNDC(pixel, u.viewportSize), 0.0, 1.0);
     out.relPt = relPt;
@@ -1630,9 +1632,9 @@ vertex FestiveCursorVertexOut festiveCursorVertex(
 
 static inline float holidayStar4(float2 p, float scale) {
     float2 q = abs(p) / max(scale, 0.001);
-    float h = exp(-q.y * 8.5) * exp(-q.x * 1.9);
-    float v = exp(-q.x * 8.5) * exp(-q.y * 1.9);
-    float c = exp(-dot(q, q) * 7.5);
+    float h = exp(-q.y * 9.5) * exp(-q.x * 2.2);
+    float v = exp(-q.x * 9.5) * exp(-q.y * 2.2);
+    float c = exp(-dot(q, q) * 8.5);
     return clamp(max(max(h, v), c), 0.0, 1.0);
 }
 
@@ -1641,24 +1643,15 @@ fragment float4 festiveCursorFragment(
     texture2d<float> hatTexture [[texture(0)]],
     constant FestiveCursorUniforms &u [[buffer(0)]]
 ) {
-    float fade = clamp(u.visibility, 0.0, 1.0) * mix(1.0, 0.84, clamp(u.contrastSoftness, 0.0, 1.0));
+    float fade = clamp(u.visibility, 0.0, 1.0) * mix(1.0, 0.86, clamp(u.contrastSoftness, 0.0, 1.0));
     if (fade < 0.003) discard_fragment();
 
     float s = max(u.backingScale, 1.0);
     float2 hatSizePt = u.hatSize / s;
     float2 rel = in.relPt;
 
-    // 1. Subtle warm-gold & frosty-blue New Year aura behind the pointer body
-    float2 haloD = rel - float2(5.0, 7.5);
-    float haloDistSq = dot(haloD, haloD);
-    float breathe = 0.88 + 0.12 * sin(u.time * 2.8);
-    float warmAura = exp(-haloDistSq / 120.0) * (0.24 + 0.10 * u.speedFactor) * breathe;
-    float frostAura = exp(-haloDistSq / 340.0) * 0.13;
-    float4 halo = linearPremul(float3(1.0, 0.85, 0.44), warmAura * fade)
-        + linearPremul(float3(0.62, 0.84, 1.0), frostAura * fade);
-
-    // 2. Crisp Santa hat perched cleanly above the cursor tip with subtle motion sway
-    float2 hatPivot = float2(5.5, -2.5);
+    // 1. Crisp Santa hat perched snugly on the cursor's top crown with subtle motion sway
+    float2 hatPivot = float2(4.2, -1.6);
     float2 delta = rel - hatPivot;
     float cs = cos(-u.tiltAngle);
     float sn = sin(-u.tiltAngle);
@@ -1671,16 +1664,15 @@ fragment float4 festiveCursorFragment(
         hatCol = hatTexture.sample(hatSampler, hatUV) * fade;
     }
 
-    // 3. Two twinkling New Year golden star glints near the pom-pom and upper hat curve
-    float twinkle1 = pow(0.5 + 0.5 * sin(u.time * 3.4 + 0.4), 3.0);
-    float twinkle2 = pow(0.5 + 0.5 * sin(u.time * 2.7 + 2.8), 3.0);
-    float star1 = holidayStar4((hatUV - float2(0.86, 0.44)) * hatSizePt, 4.6) * (0.35 + 0.65 * twinkle1);
-    float star2 = holidayStar4((hatUV - float2(0.24, 0.30)) * hatSizePt, 3.6) * (0.25 + 0.75 * twinkle2);
+    // 2. Two crisp twinkling New Year golden star glints near the pom-pom and upper hat curve (no muddy halo)
+    float twinkle1 = pow(0.5 + 0.5 * sin(u.time * 3.4 + 0.4), 4.0);
+    float twinkle2 = pow(0.5 + 0.5 * sin(u.time * 2.7 + 2.8), 4.0);
+    float star1 = holidayStar4((hatUV - float2(0.86, 0.44)) * hatSizePt, 3.6) * (0.25 + 0.75 * twinkle1);
+    float star2 = holidayStar4((hatUV - float2(0.24, 0.30)) * hatSizePt, 2.8) * (0.20 + 0.80 * twinkle2);
     float starIntensity = min(1.0, star1 + star2 * 0.85);
-    float4 starCol = linearPremul(float3(1.0, 0.94, 0.68), starIntensity * 0.92 * fade);
+    float4 starCol = linearPremul(float3(1.0, 0.94, 0.68), starIntensity * 0.88 * fade);
 
-    // Composite: holiday glow behind, Santa hat in middle, twinkling stars on top
-    float4 combined = hatCol + halo * (1.0 - hatCol.a);
+    float4 combined = hatCol;
     combined.rgb += starCol.rgb;
     combined.a = max(combined.a, starCol.a);
     if (combined.a < 0.004) discard_fragment();

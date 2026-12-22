@@ -221,8 +221,8 @@ final class SnowRenderer: NSObject, MTKViewDelegate {
     var contrastSoftness: Float = 0.0
     var allowLightning: Bool = true
     var autoSantaEnabled: Bool = true
-    /// A large ice-crystal snowflake floats after the pointer in Snow and Blizzard modes.
-    var cursorSnowflakeEnabled: Bool = true {
+    /// A smaller optional ice-crystal snowflake floats after the pointer in Snow and Blizzard modes.
+    var cursorSnowflakeEnabled: Bool = false {
         didSet {
             if !cursorSnowflakeEnabled { snowflake.reset() }
         }
@@ -727,20 +727,20 @@ final class SnowRenderer: NSObject, MTKViewDelegate {
                     ) * scale
                 } else {
                     basePos = start + (end - start) * t + SIMD2<Float>(
-                        Float.random(in: -8...14),
-                        Float.random(in: -4...14)
+                        Float.random(in: -10...18),
+                        Float.random(in: 2...16)
                     ) * scale
                 }
                 let drift = SIMD2<Float>(
-                    Float.random(in: -34...34),
-                    Float.random(in: 18...72)
+                    Float.random(in: -44...44),
+                    Float.random(in: 28...86)
                 ) * scale
-                let vel = cursorVel * Float.random(in: 0.02...0.09) + drift
+                let vel = cursorVel * Float.random(in: 0.02...0.08) + drift
                 spawnDebris(
                     position: basePos,
                     velocity: vel,
-                    sizePoints: Float.random(in: 1.5...3.7),
-                    life: Float.random(in: 1.0...2.05),
+                    sizePoints: Float.random(in: 1.3...3.1),
+                    life: Float.random(in: 0.95...1.95),
                     canRedeposit: false,
                     trailStyle: 1.0
                 )
@@ -752,18 +752,18 @@ final class SnowRenderer: NSObject, MTKViewDelegate {
             for i in 0..<count {
                 let t = count > 1 ? Float(i) / Float(count) : Float.random(in: 0...1)
                 let basePos = start + (end - start) * t + SIMD2<Float>(
-                    Float.random(in: -4...20),
-                    Float.random(in: -14...10)
+                    Float.random(in: -2...18),
+                    Float.random(in: -10...10)
                 ) * scale
                 let drift = SIMD2<Float>(
-                    Float.random(in: -26...26),
-                    Float.random(in: -18...34)
+                    Float.random(in: -30...30),
+                    Float.random(in: -12...36)
                 ) * scale
                 spawnDebris(
                     position: basePos,
-                    velocity: cursorVel * 0.05 + drift,
-                    sizePoints: Float.random(in: 1.5...3.1),
-                    life: Float.random(in: 0.55...1.15),
+                    velocity: cursorVel * 0.04 + drift,
+                    sizePoints: Float.random(in: 1.3...2.6),
+                    life: Float.random(in: 0.50...1.00),
                     canRedeposit: false,
                     trailStyle: 2.0
                 )

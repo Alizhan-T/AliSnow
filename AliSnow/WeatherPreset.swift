@@ -255,7 +255,7 @@ final class AppSettings: ObservableObject {
         self.readingFocusEnabled = defaults.object(forKey: Keys.readingFocusEnabled) as? Bool ?? true
         self.autoComfortEnabled = defaults.object(forKey: Keys.autoComfortEnabled) as? Bool ?? true
         self.autoSantaEnabled = defaults.object(forKey: Keys.autoSantaEnabled) as? Bool ?? true
-        self.cursorSnowflakeEnabled = defaults.object(forKey: Keys.cursorSnowflakeEnabled) as? Bool ?? true
+        self.cursorSnowflakeEnabled = defaults.object(forKey: Keys.cursorSnowflakeEnabled) as? Bool ?? false
         self.newYearCursorEnabled = defaults.object(forKey: Keys.newYearCursorEnabled) as? Bool ?? true
         let loginStatus = syncLaunchAtLogin ? SMAppService.mainApp.status : .notRegistered
         self.launchAtLogin = loginStatus == .enabled || loginStatus == .requiresApproval
@@ -303,7 +303,7 @@ final class AppSettings: ObservableObject {
         readingFocusEnabled = true
         autoComfortEnabled = true
         autoSantaEnabled = true
-        cursorSnowflakeEnabled = true
+        cursorSnowflakeEnabled = false
         newYearCursorEnabled = true
     }
 

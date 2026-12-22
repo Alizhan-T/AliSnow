@@ -28,9 +28,9 @@ struct SnowflakeUniforms {
 /// little snow dust when it flies fast, and fades out when the pointer leaves this display.
 struct CursorSnowflakeState {
     /// Snowflake radius (tip of an arm) in points.
-    static let radiusPoints: Float = 20
+    static let radiusPoints: Float = 13
     /// Where the flake settles relative to the pointer tip, in points.
-    static let restOffsetPoints = SIMD2<Float>(30, 34)
+    static let restOffsetPoints = SIMD2<Float>(24, 28)
     /// Fastest the flake can fly, in points per second.
     static let maxSpeedPoints: Float = 1800
     /// Spring stiffness (1/s²). Lower than a solid object: snowflakes drift.
@@ -229,13 +229,13 @@ struct FestiveCursorUniforms {
 /// Controls the New Year cursor overlay (Santa hat perched on the pointer + holiday glow)
 /// and continuous snow & festive sparkle emission directly from the pointer.
 struct FestiveCursorState {
-    static let hatWidthPoints: Float = 32
-    static let hatHeightPoints: Float = 32
-    static let maxTiltRadians: Float = 0.28
-    static let idleSnowRatePerSecond: Float = 13
-    static let maxMovingSnowRatePerSecond: Float = 62
-    static let idleSparkleRatePerSecond: Float = 3.5
-    static let maxMovingSparkleRatePerSecond: Float = 18
+    static let hatWidthPoints: Float = 23
+    static let hatHeightPoints: Float = 23
+    static let maxTiltRadians: Float = 0.24
+    static let idleSnowRatePerSecond: Float = 5.5
+    static let maxMovingSnowRatePerSecond: Float = 48
+    static let idleSparkleRatePerSecond: Float = 1.6
+    static let maxMovingSparkleRatePerSecond: Float = 13
 
     private(set) var pointer: SIMD2<Float> = .zero
     private(set) var previousPointer: SIMD2<Float> = .zero
