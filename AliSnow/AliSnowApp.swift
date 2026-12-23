@@ -627,6 +627,7 @@ final class SnowOverlayManager: ObservableObject {
             renderer.autoSantaEnabled = settings.autoSantaEnabled
             renderer.cursorSnowflakeEnabled = settings.cursorSnowflakeEnabled
             renderer.newYearCursorEnabled = settings.newYearCursorEnabled
+            renderer.cursorTrailEnabled = settings.cursorTrailEnabled
             renderer.readingFocusStrength = settings.readingFocusEnabled ? 1.0 : 0.0
             renderer.intensityMultiplier = effectiveComfort.intensityMultiplier
             renderer.intensity = settings.intensity

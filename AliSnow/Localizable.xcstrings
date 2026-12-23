@@ -56,13 +56,13 @@
         }
       }
     },
-    "Adds a seasonal charm (Santa hat, mini umbrella, sakura blossom, maple leaf, moon) and matching particle trail to your cursor.": {
+    "Adds a seasonal charm (Santa hat, mini umbrella, sakura blossom, maple leaf, moon) next to your cursor.": {
       "extractionState": "manual",
       "localizations": {
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Украшает курсор по сезону (шапка Санты, мини-зонтик, сакура, кленовый лист, луна) и добавляет тематический шлейф."
+            "value": "Показывает сезонный значок рядом с курсором (шапка Санты, мини-зонтик, сакура, кленовый лист или луна)."
           }
         }
       }
@@ -316,6 +316,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "Курсор"
+          }
+        }
+      }
+    },
+    "Cursor Icon": {
+      "extractionState": "manual",
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Значок курсора"
+          }
+        }
+      }
+    },
+    "Cursor Trail": {
+      "extractionState": "manual",
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Шлейф курсора"
           }
         }
       }
@@ -903,6 +925,28 @@
         }
       }
     },
+    "Show or hide snow, petals, or droplets trailing from your cursor": {
+      "extractionState": "manual",
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Показать или скрыть шлейф частиц от курсора"
+          }
+        }
+      }
+    },
+    "Show or hide the seasonal icon next to your cursor": {
+      "extractionState": "manual",
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Показать или скрыть сезонный значок рядом с курсором"
+          }
+        }
+      }
+    },
     "Smoothly dims weather particles over open windows so code and text stay crisp and effortless to read.": {
       "extractionState": "manual",
       "localizations": {
@@ -965,6 +1009,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "Гроза"
+          }
+        }
+      }
+    },
+    "Streams snow, raindrops, petals, leaves, or fireflies softly from your cursor.": {
+      "extractionState": "manual",
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Плавно выпускает снег, капли, лепестки, листья или светлячков вслед за курсором."
           }
         }
       }

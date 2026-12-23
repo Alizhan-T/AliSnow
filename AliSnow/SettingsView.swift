@@ -199,7 +199,14 @@ struct SettingsView: View {
 
                 Toggle("Seasonal Cursor", isOn: $settings.newYearCursorEnabled)
                     .accessibilityIdentifier("newYearCursor")
-                Text("Adds a seasonal charm (Santa hat, mini umbrella, sakura blossom, maple leaf, moon) and matching particle trail to your cursor.")
+                Text("Adds a seasonal charm (Santa hat, mini umbrella, sakura blossom, maple leaf, moon) next to your cursor.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+
+                Toggle("Cursor Trail", isOn: $settings.cursorTrailEnabled)
+                    .accessibilityIdentifier("cursorTrail")
+                Text("Streams snow, raindrops, petals, leaves, or fireflies softly from your cursor.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, alignment: .leading)

@@ -171,6 +171,7 @@ final class AppSettings: ObservableObject {
         static let autoSantaEnabled = "AliSnow.autoSantaEnabled"
         static let cursorSnowflakeEnabled = "AliSnow.cursorSnowflakeEnabled"
         static let newYearCursorEnabled = "AliSnow.newYearCursorEnabled"
+        static let cursorTrailEnabled = "AliSnow.cursorTrailEnabled"
     }
 
     private let defaults: UserDefaults
@@ -229,6 +230,9 @@ final class AppSettings: ObservableObject {
     @Published var newYearCursorEnabled: Bool {
         didSet { defaults.set(newYearCursorEnabled, forKey: Keys.newYearCursorEnabled) }
     }
+    @Published var cursorTrailEnabled: Bool {
+        didSet { defaults.set(cursorTrailEnabled, forKey: Keys.cursorTrailEnabled) }
+    }
     @Published var launchAtLogin: Bool {
         didSet {
             guard !isSyncingLaunchAtLogin, launchAtLogin != oldValue else { return }
@@ -261,6 +265,7 @@ final class AppSettings: ObservableObject {
         self.autoSantaEnabled = defaults.object(forKey: Keys.autoSantaEnabled) as? Bool ?? true
         self.cursorSnowflakeEnabled = defaults.object(forKey: Keys.cursorSnowflakeEnabled) as? Bool ?? false
         self.newYearCursorEnabled = defaults.object(forKey: Keys.newYearCursorEnabled) as? Bool ?? true
+        self.cursorTrailEnabled = defaults.object(forKey: Keys.cursorTrailEnabled) as? Bool ?? true
         let loginStatus = syncLaunchAtLogin ? SMAppService.mainApp.status : .notRegistered
         self.launchAtLogin = loginStatus == .enabled || loginStatus == .requiresApproval
         self.launchAtLoginNeedsApproval = loginStatus == .requiresApproval
@@ -309,6 +314,7 @@ final class AppSettings: ObservableObject {
         autoSantaEnabled = true
         cursorSnowflakeEnabled = false
         newYearCursorEnabled = true
+        cursorTrailEnabled = true
     }
 
     /// Re-reads the real login item state, e.g. after the user changed it in System Settings.

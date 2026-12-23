@@ -302,8 +302,31 @@ struct MenuBarHUDView: View {
         GridItem(.flexible(), spacing: 7)
     ]
 
+    private var cursorCharmSymbol: String {
+        switch settings.weatherMode {
+        case .snow, .blizzard: return "snowflake"
+        case .rain, .storm: return "umbrella.fill"
+        case .sakura: return "camera.macro"
+        case .autumn: return "leaf.fill"
+        case .fireflies: return "moon.stars.fill"
+        }
+    }
+
+    private var cursorCharmActiveBinding: Binding<Bool> {
+        Binding(
+            get: { settings.newYearCursorEnabled || settings.cursorSnowflakeEnabled },
+            set: { enabled in
+                settings.newYearCursorEnabled = enabled
+                if !enabled {
+                    settings.cursorSnowflakeEnabled = false
+                }
+            }
+        )
+    }
+
     private var quickActionsRow: some View {
-        LazyVGrid(columns: quickGridColumns, spacing: 7) {
+        VStack(spacing: 7) {
+            LazyVGrid(columns: quickGridColumns, spacing: 7) {
             quickPillToggle(
                 title: "Comfort",
                 symbol: "eye.fill",
@@ -378,7 +401,58 @@ struct MenuBarHUDView: View {
             }
             .buttonStyle(.plain)
             .help("Gust away all accumulated snowdrifts and surface caps")
+            }
+
+            HStack(spacing: 7) {
+                compactPillToggle(
+                    title: "Cursor Icon",
+                    symbol: cursorCharmSymbol,
+                    isOn: cursorCharmActiveBinding
+                )
+                .accessibilityIdentifier("hudCursorCharm")
+                .help("Show or hide the seasonal icon next to your cursor")
+
+                compactPillToggle(
+                    title: "Cursor Trail",
+                    symbol: "sparkles",
+                    isOn: $settings.cursorTrailEnabled
+                )
+                .accessibilityIdentifier("hudCursorTrail")
+                .help("Show or hide snow, petals, or droplets trailing from your cursor")
+            }
         }
+    }
+
+    private func compactPillToggle(title: LocalizedStringKey, symbol: String, isOn: Binding<Bool>) -> some View {
+        Button {
+            withAnimation(.spring(response: 0.25, dampingFraction: 0.8)) {
+                isOn.wrappedValue.toggle()
+            }
+        } label: {
+            HStack(spacing: 6) {
+                Image(systemName: symbol)
+                    .font(.system(size: 11, weight: .semibold))
+                Text(title)
+                    .font(.system(size: 10.5, weight: .medium, design: .rounded))
+                    .lineLimit(1)
+            }
+            .foregroundStyle(isOn.wrappedValue ? .white : .secondary)
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 6.5)
+            .padding(.horizontal, 8)
+            .background(
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .fill(isOn.wrappedValue ? settings.weatherMode.accentColor.opacity(0.24) : Color.white.opacity(0.05))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .strokeBorder(
+                                isOn.wrappedValue ? settings.weatherMode.accentColor.opacity(0.55) : Color.white.opacity(0.09),
+                                lineWidth: 0.8
+                            )
+                    )
+            )
+        }
+        .buttonStyle(.plain)
     }
 
     private func quickPillToggle(title: LocalizedStringKey, symbol: String, isOn: Binding<Bool>) -> some View {

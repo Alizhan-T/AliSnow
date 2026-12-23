@@ -579,7 +579,17 @@ final class RegressionTests: XCTestCase {
             XCTAssertEqual(img?.height, 256)
         }
 
-        // AppSettings persistence for newYearCursorEnabled.
+        // Hiding only the cursor charm fades hat visibility out while keeping cursor trail active.
+        var trailOnly = FestiveCursorState()
+        trailOnly.step(cursor: SIMD2(300, 300), showHat: true, deltaTime: 1.0 / 60.0, scale: 2)
+        XCTAssertTrue(trailOnly.isHatVisible)
+        for _ in 0..<30 {
+            trailOnly.step(cursor: SIMD2(300, 300), showHat: false, deltaTime: 1.0 / 60.0, scale: 2)
+        }
+        XCTAssertFalse(trailOnly.isHatVisible)
+        XCTAssertTrue(trailOnly.isVisible)
+
+        // AppSettings persistence for newYearCursorEnabled and cursorTrailEnabled.
         let suiteName = "com.alisnow.tests.\(UUID().uuidString)"
         guard let defaults = UserDefaults(suiteName: suiteName) else {
             return XCTFail("Could not create isolated UserDefaults suite")
@@ -587,10 +597,15 @@ final class RegressionTests: XCTestCase {
         defer { defaults.removePersistentDomain(forName: suiteName) }
         let settings = AppSettings(defaults: defaults, syncLaunchAtLogin: false)
         XCTAssertTrue(settings.newYearCursorEnabled)
+        XCTAssertTrue(settings.cursorTrailEnabled)
         settings.newYearCursorEnabled = false
-        XCTAssertFalse(AppSettings(defaults: defaults, syncLaunchAtLogin: false).newYearCursorEnabled)
+        settings.cursorTrailEnabled = false
+        let reloaded = AppSettings(defaults: defaults, syncLaunchAtLogin: false)
+        XCTAssertFalse(reloaded.newYearCursorEnabled)
+        XCTAssertFalse(reloaded.cursorTrailEnabled)
         settings.resetDefaults()
         XCTAssertTrue(settings.newYearCursorEnabled)
+        XCTAssertTrue(settings.cursorTrailEnabled)
     }
 
     func testFestiveShadersCompileAndCursorSnowTrailFallsGently() throws {

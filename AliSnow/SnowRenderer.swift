@@ -230,8 +230,10 @@ final class SnowRenderer: NSObject, MTKViewDelegate {
             if !cursorSnowflakeEnabled { snowflake.reset() }
         }
     }
-    /// Festive New Year cursor charm (Santa hat, warm holiday glow & sparkling trail).
+    /// Seasonal cursor charm (Santa hat, mini umbrella, sakura blossom, maple leaf, moon).
     var newYearCursorEnabled: Bool = true
+    /// Weather-matched particle trail streaming from the cursor.
+    var cursorTrailEnabled: Bool = true
     var intensityMultiplier: Double = 1.0 {
         didSet { recalculateActiveParticles() }
     }
@@ -1173,8 +1175,8 @@ final class SnowRenderer: NSObject, MTKViewDelegate {
         let scale = Float(backingScaleCG)
         let showsSnowflake = cursorSnowflakeEnabled && isSnowMode
         let showsFestiveCursor = newYearCursorEnabled
-        let showsCursorTrail = showsFestiveCursor || (isSnowMode && cursorSnowflakeEnabled)
-        let pointer = (cursorInteractionEnabled || showsSnowflake || showsFestiveCursor)
+        let showsCursorTrail = cursorTrailEnabled
+        let pointer = (cursorInteractionEnabled || showsSnowflake || showsFestiveCursor || showsCursorTrail)
             ? currentMousePositionInPixels(in: view, scale: scale)
             : nil
         if showsSnowflake || snowflake.isVisible {
@@ -1230,7 +1232,7 @@ final class SnowRenderer: NSObject, MTKViewDelegate {
             deltaTime: dt,
             scale: scale,
             emitPrimary: showsCursorTrail,
-            emitSparkles: showsFestiveCursor
+            emitSparkles: showsCursorTrail
         )
         if cursorInteractionEnabled && simd_length_squared(mousePos - prevMouse) > 1.0 {
             spawnCursorSweepDebris(prevMouse: prevMouse, mousePos: mousePos, mouseVel: smoothedMouseVelocity, scale: scale)
