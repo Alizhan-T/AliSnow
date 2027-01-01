@@ -675,7 +675,7 @@ final class RegressionTests: XCTestCase {
     private func renderScene(
         mode: WeatherMode, presence: Float, device: MTLDevice, library: MTLLibrary, queue: MTLCommandQueue
     ) throws -> Double {
-        let width = 1400, height = 800, bins = 256
+        let width = 1000, height = 600, bins = 256
         func noise(_ value: Int) -> Float {
             let x = sin(Float(value) * 12.9898) * 43758.547
             return x - x.rounded(.down)
@@ -690,7 +690,7 @@ final class RegressionTests: XCTestCase {
             )
         }
         let heights = (0..<bins).map { 0.45 + 0.4 * sin(Float($0) * 0.06) }
-        var windows = [ObstacleRect(bounds: SIMD4(380, 260, 620, 300), kind: 0, weight: 1)]
+        var windows = [ObstacleRect(bounds: SIMD4(220, 200, 560, 220), kind: 0, weight: 1)]
         let caps: [Float] = [0.7]
         var uniforms = WeatherUniforms(
             viewportSize: SIMD2(Float(width), Float(height)), mousePosition: .zero, prevMousePosition: .zero, mouseVelocity: .zero,
