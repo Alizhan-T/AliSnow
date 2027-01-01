@@ -118,6 +118,8 @@ flowchart LR
 
 #### Measured Footprint — Before vs After
 
+> These figures were measured on November 30, 2026, before the cursor effects, petal piles and Adaptive Frame Rate in 1.4.0. They have not been repeated for 1.4.0.
+
 Measured on **MacBook Air (Apple M2, 8 GB, macOS 27.2.1, Built-in Liquid Retina 2560×1664 @ 2x, 60 Hz)** using Release builds, **Snow** preset at **60% intensity**, 30 one-second samples per scenario via `top -l 31 -s 1 -pid <pid> -stats pid,command,cpu,mem,threads` (the same process sampler used in [scripts/profile-energy.sh](scripts/profile-energy.sh), run without `sudo powermetrics`):
 
 | Scenario | Before (Median / Mean CPU · RAM) | After (Median / Mean CPU · RAM) | Improvement |
@@ -154,8 +156,8 @@ Install the Metal toolchain component if Xcode requests it. Press **Cmd + R** �
 # Run unit tests (AppSettings, ComfortPolicy, Heightmap, Obstacles, SantaPlow)
 xcodebuild -project AliSnow.xcodeproj -scheme AliSnow -configuration Debug -derivedDataPath build/DerivedData test
 
-# Build Universal Release .app (arm64 + x86_64) & package dist/AliSnow-1.3.3.dmg
-./scripts/build-dmg.sh 1.3.3
+# Build Universal Release .app (arm64 + x86_64) & package dist/AliSnow-1.4.0.dmg
+./scripts/build-dmg.sh 1.4.0
 ```
 
 > **Metal Shader Loading:** AliSnow prefers precompiled `default.metallib` when available and automatically falls back (with per-device caching) to runtime compilation of bundled `SnowShaders.metal`, surfacing any shader or GPU error directly in the Menu Bar HUD and Settings UI.

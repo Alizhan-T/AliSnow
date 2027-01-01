@@ -1,6 +1,23 @@
 # Changelog
 
-## Unreleased
+## [1.4.0](https://github.com/Alizhan-T/AliSnow/releases/tag/v1.4.0) · 2027-01-01
+
+Includes everything prepared for 1.3.3, which was never published.
+
+### New
+
+- Weather changes and the on/off switch fade smoothly: particles thin out one by one, drifts sink, and the next weather gathers in. Lock, sleep and fullscreen still hide the overlay at once.
+- Sakura and Autumn pile up as individual overlapping petals and leaves on the bottom edge, windows and folders, and falling ones share the same shapes.
+- Fireflies have a soft halo and a natural rhythm: they light up, fade and dart to a new spot in the dark.
+- A sparkling ice-crystal snowflake floats after the cursor in Snow and Blizzard modes: it spins, leans into its motion, flashes when it catches the light, twinkles at the tips and sheds a little snow dust when flying fast. Off by default. Turn it on in Settings → **Snowflake Follows Cursor**.
+- A seasonal icon sits next to the cursor and matches the weather, and snow, petals, leaves or droplets trail behind it. Turn either off in the menu: **Cursor Icon** and **Cursor Trail**.
+
+### Performance
+
+- Adaptive Frame Rate: after 3 seconds without cursor or window movement, a display drops to 20 FPS (30 FPS in Blizzard, Rain and Storm) and returns to the target rate on movement. Turn it off in Settings → Performance.
+- Debris and the cursor trail simulate and draw only the slots in use instead of all 2048 on every frame.
+
+### Fixed
 
 - Weather now hides over native fullscreen apps and video on MacBooks with a notch.
 - Turning weather off no longer makes it flash brighter or snaps the snow off windows.
@@ -16,14 +33,8 @@
 - Fixed Auto-Comfort never reacting to low screen brightness on Apple silicon.
 - Reduce Motion now always calms the animation and disables lightning, even with Auto-Comfort off.
 - Fixed animation losing precision and eventually freezing after days of continuous running.
-- Weather changes and the on/off switch fade smoothly: particles thin out one by one, drifts sink, and the next weather gathers in. Lock, sleep and fullscreen still hide the overlay at once.
-- Sakura and Autumn pile up as individual overlapping petals and leaves on the bottom edge, windows and folders, and falling ones share the same shapes.
-- Fireflies have a soft halo and a natural rhythm: they light up, fade and dart to a new spot in the dark.
-- Adaptive Frame Rate: after 3 seconds without cursor or window movement, a display drops to 20 FPS (30 FPS in Blizzard, Rain and Storm) and returns to the target rate on movement. Turn it off in Settings → Performance.
-- Debris and the cursor trail simulate and draw only the slots in use instead of all 2048 on every frame.
-- A sparkling ice-crystal snowflake floats after the cursor in Snow and Blizzard modes: it spins, leans into its motion, flashes when it catches the light, twinkles at the tips and sheds a little snow dust when flying fast. Toggle it in Settings → **Snowflake Follows Cursor**.
 
-## [1.3.3](https://github.com/Alizhan-T/AliSnow/releases/tag/v1.3.3) · 2026-12-18
+### Prepared for 1.3.3
 
 - Settings changes and slider drags no longer query display brightness through IOKit; the comfort environment is cached and refreshed by the comfort timer and by power, accessibility, wake and unlock events.
 - **Check for Updates** works in pre-release builds (`1.4.0-beta.1`) and explains GitHub rate limits.
