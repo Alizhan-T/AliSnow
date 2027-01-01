@@ -287,4 +287,13 @@ enum OverlayActivityPolicy {
     ) -> Bool {
         backgroundAllowed && !hasObstacleTimer && (renderingActive || hasFullscreenDisplays)
     }
+
+    /// Keeps existing window obstacles in place while the scene is still fading out after the user
+    /// turns weather off, so Reading Focus does not suddenly flash brighter and window caps sink smoothly.
+    static func shouldClearObstaclesNow(
+        backgroundAllowed: Bool,
+        rendererIsDrawingScene: Bool
+    ) -> Bool {
+        !backgroundAllowed && !rendererIsDrawingScene
+    }
 }

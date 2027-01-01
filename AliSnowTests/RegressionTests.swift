@@ -1008,4 +1008,329 @@ final class RegressionTests: XCTestCase {
             XCTAssertGreaterThan(out[idx].position.y, 100, "Remaining 80% of foreground flakes continue past window top edge")
         }
     }
+
+    @MainActor
+    func testTurningOffKeepsObstaclesDuringFadeOutUntilPaused() throws {
+        XCTAssertFalse(OverlayActivityPolicy.shouldClearObstaclesNow(backgroundAllowed: true, rendererIsDrawingScene: true))
+        XCTAssertFalse(OverlayActivityPolicy.shouldClearObstaclesNow(backgroundAllowed: true, rendererIsDrawingScene: false))
+        XCTAssertFalse(OverlayActivityPolicy.shouldClearObstaclesNow(backgroundAllowed: false, rendererIsDrawingScene: true))
+        XCTAssertTrue(OverlayActivityPolicy.shouldClearObstaclesNow(backgroundAllowed: false, rendererIsDrawingScene: false))
+
+        guard MTLCreateSystemDefaultDevice() != nil else { throw XCTSkip("Metal device unavailable") }
+        let view = MTKView(frame: CGRect(x: 0, y: 0, width: 320, height: 200))
+        let renderer = try SnowRenderer(mtkView: view)
+        renderer.fadesOutWhenStopped = true
+        renderer.updateObstacles([
+            TrackedObstacle(id: 1, rect: ObstacleRect(bounds: SIMD4<Float>(20, 40, 260, 140), kind: 0, weight: 1))
+        ])
+
+        let settleDeadline = Date().addingTimeInterval(0.35)
+        while Date() < settleDeadline {
+            renderer.draw(in: view)
+            RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+        }
+
+        renderer.isSnowing = false
+        XCTAssertTrue(renderer.isDrawingScene, "Turning off smoothly fades instead of cutting immediately")
+        XCTAssertFalse(OverlayActivityPolicy.shouldClearObstaclesNow(
+            backgroundAllowed: false, rendererIsDrawingScene: renderer.isDrawingScene
+        ), "Obstacles must stay active during fade-out so Reading Focus does not flash brighter")
+
+        let fadeDeadline = Date().addingTimeInterval(4)
+        while renderer.isDrawingScene && Date() < fadeDeadline {
+            renderer.draw(in: view)
+            RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+        }
+        XCTAssertFalse(renderer.isDrawingScene)
+        XCTAssertTrue(OverlayActivityPolicy.shouldClearObstaclesNow(
+            backgroundAllowed: false, rendererIsDrawingScene: renderer.isDrawingScene
+        ))
+    }
+
+    func testNativeFullscreenBackdropDetectsNotchedFullscreenSpaces() {
+        let notchedScreen = CGRect(x: 0, y: 0, width: 1710, height: 1112)
+        let secondaryScreen = CGRect(x: 1710, y: 0, width: 1920, height: 1080)
+        // Native fullscreen QuickTime on a notched MacBook sits below the 38pt camera housing.
+        let notchedQuickTime = VisibleWindowInfo(
+            windowID: 554,
+            rect: CGRect(x: 0, y: 38, width: 1710, height: 1074),
+            ownerName: "QuickTime Player"
+        )
+        let splitViewLeft = VisibleWindowInfo(
+            windowID: 555,
+            rect: CGRect(x: 0, y: 38, width: 850, height: 1074),
+            ownerName: "Safari"
+        )
+        let classicFullscreen = VisibleWindowInfo(
+            windowID: 556,
+            rect: CGRect(x: 0, y: 0, width: 1710, height: 1112),
+            ownerName: "VLC"
+        )
+        let smallRegularWindow = VisibleWindowInfo(
+            windowID: 557,
+            rect: CGRect(x: 200, y: 180, width: 700, height: 500),
+            ownerName: "Notes"
+        )
+        let secondaryDesktopWindow = VisibleWindowInfo(
+            windowID: 558,
+            rect: CGRect(x: 1800, y: 120, width: 1200, height: 800),
+            ownerName: "Safari"
+        )
+        let backdrop = CGRect(x: 0, y: 0, width: 1710, height: 1112)
+
+        XCTAssertTrue(DesktopObstacleScanner.isScreenCoveredByFullscreenWindow(
+            windows: [notchedQuickTime],
+            screenQuartzRect: notchedScreen,
+            fullscreenBackdrops: [backdrop]
+        ))
+        XCTAssertTrue(DesktopObstacleScanner.isScreenCoveredByFullscreenWindow(
+            windows: [splitViewLeft],
+            screenQuartzRect: notchedScreen,
+            fullscreenBackdrops: [backdrop]
+        ), "Split View native fullscreen on a notched display must also pause weather")
+        XCTAssertTrue(DesktopObstacleScanner.isScreenCoveredByFullscreenWindow(
+            windows: [classicFullscreen],
+            screenQuartzRect: notchedScreen,
+            fullscreenBackdrops: []
+        ), "Legacy fullscreen check must continue working on older macOS without WindowManager backdrop")
+        XCTAssertFalse(DesktopObstacleScanner.isScreenCoveredByFullscreenWindow(
+            windows: [notchedQuickTime, secondaryDesktopWindow],
+            screenQuartzRect: secondaryScreen,
+            fullscreenBackdrops: [backdrop]
+        ), "Primary display's Fullscreen Backdrop must not suppress a secondary display")
+        XCTAssertFalse(DesktopObstacleScanner.isScreenCoveredByFullscreenWindow(
+            windows: [],
+            screenQuartzRect: notchedScreen,
+            fullscreenBackdrops: [backdrop]
+        ), "A backdrop without any fullscreen-height app window (e.g. desktop/Show Desktop) must not hide weather")
+        XCTAssertFalse(DesktopObstacleScanner.isScreenCoveredByFullscreenWindow(
+            windows: [smallRegularWindow],
+            screenQuartzRect: notchedScreen,
+            fullscreenBackdrops: [backdrop]
+        ), "Shrunken Mission Control or regular floating windows must not be treated as fullscreen")
+        XCTAssertFalse(DesktopObstacleScanner.isScreenCoveredByFullscreenWindow(
+            windows: [notchedQuickTime],
+            screenQuartzRect: notchedScreen,
+            fullscreenBackdrops: [CGRect(x: 1851, y: 0, width: 1710, height: 1112)]
+        ), "Off-screen Fullscreen Backdrop during Space swipe must not trigger fullscreen")
+        XCTAssertFalse(DesktopObstacleScanner.isScreenCoveredByFullscreenWindow(
+            windows: [notchedQuickTime],
+            screenQuartzRect: notchedScreen,
+            fullscreenBackdrops: []
+        ), "Regular maximized window below menu bar without Fullscreen Backdrop is not fullscreen")
+    }
+
+    func testLowerForegroundWindowAccumulatesSnowBeneathMaximizedBackgroundWindow() throws {
+        guard let device = MTLCreateSystemDefaultDevice() else { throw XCTSkip("Metal device unavailable") }
+        let library = try shaderLibrary(on: device)
+        let updatePipeline = try device.makeComputePipelineState(function: XCTUnwrap(library.makeFunction(name: "updateWeather")))
+        let queue = try XCTUnwrap(device.makeCommandQueue())
+
+        let count = 40
+        let particles = (0..<count).map { idx in
+            WeatherParticle(
+                position: SIMD2<Float>(120 + Float(idx) * 10, 35),
+                velocity: SIMD2<Float>(0, 120),
+                size: 3, depth: 0.9, phase: 0, alpha: 1, rotation: 0, spinSpeed: 0,
+                colorVariant: 0.2, splashTimer: 0
+            )
+        }
+        let obstacles = [
+            // Slot 0: maximized background window at y=40 (behind foreground window)
+            ObstacleRect(bounds: SIMD4<Float>(0, 40, 800, 560), kind: 0, weight: 1, capBins: 1, zOrder: 1),
+            // Slot 1: lower foreground window at y=100 (in front of background window)
+            ObstacleRect(bounds: SIMD4<Float>(80, 100, 520, 320), kind: 0, weight: 1, capBins: 1, zOrder: 0)
+        ]
+        var uniforms = WeatherUniforms(
+            viewportSize: .init(800, 600), mousePosition: .zero, prevMousePosition: .zero, mouseVelocity: .zero,
+            deltaTime: 1.0 / 30, time: 1, windStrength: 0, cursorRadius: 0, cursorEnabled: 0, backingScale: 1,
+            lightningFlash: 0, accumulationEnabled: 1, eyeComfort: 0, readingFocusStrength: 1, motionScale: 1,
+            contrastSoftness: 0, santaActive: 0, santaCenterX: 0, santaDirection: 1, windowTopsEnabled: 1,
+            debrisCount: 0, particleCount: UInt32(count), weatherMode: 0, obstacleCount: 2, heightmapBins: 1,
+            capStride: 1, capWorkWidth: 1
+        )
+        let particleBuf = try XCTUnwrap(device.makeBuffer(
+            bytes: particles,
+            length: MemoryLayout<WeatherParticle>.stride * count,
+            options: .storageModeShared
+        ))
+        let obsBuf = try XCTUnwrap(device.makeBuffer(
+            bytes: obstacles,
+            length: MemoryLayout<ObstacleRect>.stride * obstacles.count,
+            options: .storageModeShared
+        ))
+        let floorBuf = try XCTUnwrap(device.makeBuffer(length: 4, options: .storageModeShared))
+        let capBuf = try XCTUnwrap(device.makeBuffer(length: 8, options: .storageModeShared))
+        let smoothBuf = try XCTUnwrap(device.makeBuffer(length: 4, options: .storageModeShared))
+        memset(floorBuf.contents(), 0, 4)
+        memset(capBuf.contents(), 0, 8)
+        memset(smoothBuf.contents(), 0, 4)
+
+        // Step 30 frames so flakes fall from y=35 across both y=40 and y=100.
+        for step in 0..<30 {
+            uniforms.time = 1 + Float(step) / 30
+            let cmd = try XCTUnwrap(queue.makeCommandBuffer())
+            let enc = try XCTUnwrap(cmd.makeComputeCommandEncoder())
+            enc.setComputePipelineState(updatePipeline)
+            enc.setBuffer(particleBuf, offset: 0, index: 0)
+            enc.setBytes(&uniforms, length: MemoryLayout<WeatherUniforms>.stride, index: 1)
+            enc.setBuffer(obsBuf, offset: 0, index: 2)
+            enc.setBuffer(floorBuf, offset: 0, index: 3)
+            enc.setBuffer(capBuf, offset: 0, index: 4)
+            enc.setBuffer(smoothBuf, offset: 0, index: 5)
+            enc.dispatchThreads(MTLSize(width: count, height: 1, depth: 1), threadsPerThreadgroup: MTLSize(width: count, height: 1, depth: 1))
+            enc.endEncoding()
+            cmd.commit()
+            cmd.waitUntilCompleted()
+            XCTAssertNil(cmd.error)
+        }
+
+        let caps = capBuf.contents().assumingMemoryBound(to: UInt32.self)
+        XCTAssertGreaterThan(caps[0], 0, "Upper background window should still accumulate snow")
+        XCTAssertGreaterThan(caps[1], 0, "Lower foreground window must not be starved by an upper background window")
+    }
+
+    func testWeatherStillFallsBeneathStackOfWindows() throws {
+        guard let device = MTLCreateSystemDefaultDevice() else { throw XCTSkip("Metal device unavailable") }
+        let library = try shaderLibrary(on: device)
+        let pipeline = try device.makeComputePipelineState(function: XCTUnwrap(library.makeFunction(name: "updateWeather")))
+        let queue = try XCTUnwrap(device.makeCommandQueue())
+        let count = 1000, ledges = 6
+
+        for (mode, minimumShare) in [(WeatherMode.snow, 0.55), (.rain, 0.20), (.storm, 0.20)] {
+            let particles = (0..<count).map { index in
+                WeatherParticle(
+                    position: SIMD2<Float>(300 + Float(index) * 0.4, 30), velocity: SIMD2<Float>(0, 600),
+                    size: 3, depth: 0.9, phase: 0, alpha: 1, rotation: 0, spinSpeed: 0, colorVariant: 0.2, splashTimer: 0)
+            }
+            // Cascaded windows, each lower one in front, so every top edge is visible.
+            let obstacles = (0..<ledges).map { index in
+                ObstacleRect(
+                    bounds: SIMD4<Float>(0, 40 + Float(index) * 15, 1000, 900), kind: 0, weight: 1, capBins: 1,
+                    zOrder: Float(ledges - index))
+            }
+            var uniforms = WeatherUniforms(
+                viewportSize: .init(1000, 2000), mousePosition: .zero, prevMousePosition: .zero, mouseVelocity: .zero,
+                deltaTime: 1.0 / 60, time: 1, windStrength: 0, cursorRadius: 0, cursorEnabled: 0, backingScale: 1,
+                lightningFlash: 0, accumulationEnabled: 1, eyeComfort: 0, readingFocusStrength: 0, motionScale: 1,
+                contrastSoftness: 0, santaActive: 0, santaCenterX: 0, santaDirection: 1, windowTopsEnabled: 1,
+                debrisCount: 0, particleCount: UInt32(count), weatherMode: mode.shaderIndex, obstacleCount: UInt32(ledges),
+                heightmapBins: 1, capStride: 1, capWorkWidth: 1)
+            let particleBuffer = try XCTUnwrap(device.makeBuffer(
+                bytes: particles, length: MemoryLayout<WeatherParticle>.stride * count, options: .storageModeShared))
+            let zeros = [UInt32](repeating: 0, count: ledges)
+            func zeroBuffer() throws -> MTLBuffer {
+                try XCTUnwrap(device.makeBuffer(bytes: zeros, length: ledges * 4, options: .storageModeShared))
+            }
+            let floor = try zeroBuffer(), caps = try zeroBuffer(), smoothed = try zeroBuffer()
+
+            for _ in 0..<16 {
+                let command = try XCTUnwrap(queue.makeCommandBuffer())
+                let encoder = try XCTUnwrap(command.makeComputeCommandEncoder())
+                encoder.setComputePipelineState(pipeline)
+                encoder.setBuffer(particleBuffer, offset: 0, index: 0)
+                encoder.setBytes(&uniforms, length: MemoryLayout<WeatherUniforms>.stride, index: 1)
+                encoder.setBytes(obstacles, length: MemoryLayout<ObstacleRect>.stride * ledges, index: 2)
+                encoder.setBuffer(floor, offset: 0, index: 3)
+                encoder.setBuffer(caps, offset: 0, index: 4)
+                encoder.setBuffer(smoothed, offset: 0, index: 5)
+                encoder.dispatchThreads(
+                    MTLSize(width: count, height: 1, depth: 1), threadsPerThreadgroup: MTLSize(width: 20, height: 1, depth: 1))
+                encoder.endEncoding()
+                command.commit()
+                command.waitUntilCompleted()
+                XCTAssertNil(command.error)
+            }
+
+            let result = particleBuffer.contents().assumingMemoryBound(to: WeatherParticle.self)
+            let passed = (0..<count).filter { result[$0].position.y > 125 }.count
+            XCTAssertGreaterThan(Double(passed) / Double(count), minimumShare, "\(mode) runs dry beneath stacked windows")
+            let depths = caps.contents().assumingMemoryBound(to: UInt32.self)
+            XCTAssertGreaterThan(depths[0], 0)
+            XCTAssertGreaterThan(depths[1], 0, "\(mode) starves the second ledge")
+        }
+    }
+
+    func testFirefliesStayVisibleUnderDefaultReadingFocus() throws {
+        guard let device = MTLCreateSystemDefaultDevice() else { throw XCTSkip("Metal device unavailable") }
+        let library = try shaderLibrary(on: device)
+        let queue = try XCTUnwrap(device.makeCommandQueue())
+
+        func peakChannel(readingFocus: Float, eyeComfort: Float, contrastSoftness: Float) throws -> Int {
+            let size = 128
+            // Choose phase/time where fireflyGlow == 1.0 (peak of blink).
+            let firefly = WeatherParticle(
+                position: SIMD2<Float>(64, 64), velocity: .zero, size: 5, depth: 1,
+                phase: 0.2 * 2 * .pi, alpha: 1, rotation: 0, spinSpeed: 0,
+                colorVariant: 0.2, splashTimer: 0
+            )
+            var window = ObstacleRect(bounds: SIMD4<Float>(0, 0, Float(size), Float(size)), kind: 0, weight: 1)
+            var uniforms = WeatherUniforms(
+                viewportSize: SIMD2<Float>(Float(size), Float(size)),
+                mousePosition: .zero, prevMousePosition: .zero, mouseVelocity: .zero,
+                deltaTime: 1.0 / 30, time: 0, windStrength: 0, cursorRadius: 0, cursorEnabled: 0, backingScale: 2,
+                lightningFlash: 0, accumulationEnabled: 0, eyeComfort: eyeComfort,
+                readingFocusStrength: readingFocus, motionScale: 1, contrastSoftness: contrastSoftness,
+                santaActive: 0, santaCenterX: 0, santaDirection: 1, windowTopsEnabled: 1,
+                debrisCount: 0, particleCount: 1, weatherMode: WeatherMode.fireflies.shaderIndex,
+                obstacleCount: 1, heightmapBins: 1, presence: 1
+            )
+
+            let desc = MTLTextureDescriptor.texture2DDescriptor(
+                pixelFormat: .bgra8Unorm_srgb, width: size, height: size, mipmapped: false
+            )
+            desc.usage = [.renderTarget, .shaderRead]
+            desc.storageMode = .managed
+            let tex = try XCTUnwrap(device.makeTexture(descriptor: desc))
+            let pass = MTLRenderPassDescriptor()
+            pass.colorAttachments[0].texture = tex
+            pass.colorAttachments[0].loadAction = .clear
+            pass.colorAttachments[0].storeAction = .store
+            pass.colorAttachments[0].clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 0)
+
+            let pipeDesc = MTLRenderPipelineDescriptor()
+            pipeDesc.vertexFunction = try XCTUnwrap(library.makeFunction(name: "particleVertex"))
+            pipeDesc.fragmentFunction = try XCTUnwrap(library.makeFunction(name: "particleFragment"))
+            let color = try XCTUnwrap(pipeDesc.colorAttachments[0])
+            color.pixelFormat = .bgra8Unorm_srgb
+            color.isBlendingEnabled = true
+            color.sourceRGBBlendFactor = .one
+            color.destinationRGBBlendFactor = .oneMinusSourceAlpha
+            color.sourceAlphaBlendFactor = .one
+            color.destinationAlphaBlendFactor = .oneMinusSourceAlpha
+            let pipeline = try device.makeRenderPipelineState(descriptor: pipeDesc)
+
+            let pBuf = try XCTUnwrap(device.makeBuffer(
+                bytes: [firefly], length: MemoryLayout<WeatherParticle>.stride, options: .storageModeShared
+            ))
+            let cmd = try XCTUnwrap(queue.makeCommandBuffer())
+            let enc = try XCTUnwrap(cmd.makeRenderCommandEncoder(descriptor: pass))
+            enc.setRenderPipelineState(pipeline)
+            enc.setVertexBuffer(pBuf, offset: 0, index: 0)
+            enc.setVertexBytes(&uniforms, length: MemoryLayout<WeatherUniforms>.stride, index: 1)
+            enc.setVertexBytes(&window, length: MemoryLayout<ObstacleRect>.stride, index: 2)
+            enc.setFragmentBytes(&uniforms, length: MemoryLayout<WeatherUniforms>.stride, index: 0)
+            enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 6, instanceCount: 1)
+            enc.endEncoding()
+            let blit = try XCTUnwrap(cmd.makeBlitCommandEncoder())
+            blit.synchronize(resource: tex)
+            blit.endEncoding()
+            cmd.commit()
+            cmd.waitUntilCompleted()
+            XCTAssertNil(cmd.error)
+
+            var pixels = [UInt8](repeating: 0, count: size * size * 4)
+            tex.getBytes(&pixels, bytesPerRow: size * 4, from: MTLRegionMake2D(0, 0, size, size), mipmapLevel: 0)
+            var peak = 0
+            for i in stride(from: 0, to: pixels.count, by: 4) {
+                peak = max(peak, Int(pixels[i]), Int(pixels[i + 1]), Int(pixels[i + 2]))
+            }
+            return peak
+        }
+
+        let unDimmed = try peakChannel(readingFocus: 0, eyeComfort: 0.35, contrastSoftness: 0.1575)
+        let overWindow = try peakChannel(readingFocus: 1, eyeComfort: 0.35, contrastSoftness: 0.1575)
+        XCTAssertLessThan(overWindow, unDimmed, "Reading Focus should still softly dim fireflies over open windows")
+        XCTAssertGreaterThan(overWindow, 100, "Fireflies must not collapse to near-black under default Reading Focus")
+    }
 }

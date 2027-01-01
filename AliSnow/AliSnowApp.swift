@@ -535,6 +535,16 @@ final class SnowOverlayManager: ObservableObject {
                     if self.shouldOrderOutWindow(for: displayID) && overlay.window.isVisible {
                         overlay.window.orderOut(nil)
                     }
+                    if OverlayActivityPolicy.shouldClearObstaclesNow(
+                        backgroundAllowed: OverlayActivityPolicy.shouldRunBackgroundWork(self.globalActivityInputs),
+                        rendererIsDrawingScene: overlay.renderer.isDrawingScene
+                    ) {
+                        overlay.renderer.updateObstacles([])
+                        if !self.overlaysByDisplay.values.contains(where: { $0.renderer.isDrawingScene }),
+                           self.trackedObstacleCount != 0 {
+                            self.trackedObstacleCount = 0
+                        }
+                    }
                 }
                 window.contentView = mtkView
                 window.setFrame(screen.frame, display: true)
@@ -696,10 +706,13 @@ final class SnowOverlayManager: ObservableObject {
 
         let backgroundAllowed = OverlayActivityPolicy.shouldRunBackgroundWork(globalActivityInputs)
         guard backgroundAllowed else {
-            for overlay in overlaysByDisplay.values {
+            for overlay in overlaysByDisplay.values where OverlayActivityPolicy.shouldClearObstaclesNow(
+                backgroundAllowed: false,
+                rendererIsDrawingScene: overlay.renderer.isDrawingScene
+            ) {
                 overlay.renderer.updateObstacles([])
             }
-            if trackedObstacleCount != 0 {
+            if !overlaysByDisplay.values.contains(where: { $0.renderer.isDrawingScene }), trackedObstacleCount != 0 {
                 trackedObstacleCount = 0
             }
             return
@@ -766,7 +779,8 @@ final class SnowOverlayManager: ObservableObject {
             for target in scanTargets {
                 if DesktopObstacleScanner.isScreenCoveredByFullscreenWindow(
                     windows: visibleWindows,
-                    screenQuartzRect: target.snapshot.quartzRect
+                    screenQuartzRect: target.snapshot.quartzRect,
+                    fullscreenBackdrops: snapshot.fullscreenBackdrops
                 ) {
                     nextFullscreenDisplays.insert(target.displayID)
                     scanned.append((target.displayID, []))

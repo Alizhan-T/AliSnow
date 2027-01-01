@@ -290,6 +290,21 @@ static inline bool isCovered(float2 pt, float zOrder, const device ObstacleRect 
     return false;
 }
 
+/// Decides which particles a ledge may catch. Every ledge draws its own share, so an upper window
+/// (such as a maximized one in the background) never starves the windows below it. A fixed part of the
+/// particles (60% of flakes, 25% of drops) lands on no ledge at all, so the weather never runs dry
+/// beneath a stack of windows.
+static inline bool particleCanLandOnObstacle(uint id, uint obstacleIndex, bool waterMode) {
+    if (waterMode ? (id % 4u == 3u) : (id % 5u > 1u)) return false;
+    if (obstacleIndex == 0u) return waterMode ? (id % 2u == 0u) : (id % 5u == 0u);
+    // Full avalanche mix: a plain multiply and xor leaves the choices of different ledges correlated.
+    uint h = id * 2654435761u + obstacleIndex * 2246822519u;
+    h ^= h >> 16; h *= 0x85ebca6bu;
+    h ^= h >> 13; h *= 0xc2b2ae35u;
+    h ^= h >> 16;
+    return (h & 1u) == 0u;
+}
+
 static inline void depositHeight(
     device atomic_uint *heightmap,
     uint bins,
@@ -465,10 +480,11 @@ kernel void updateWeather(
     p.position += p.velocity * dt;
 
     // Sweep the full step so a fast drop at 30 FPS hits the first surface it crosses.
-    // Only a uniform depth-plane fraction lands on ledges so snowfall stays completely even beneath open windows.
+    // Each ledge catches an independent depth-plane fraction so snowfall stays uniform
+    // beneath open windows and upper windows never starve lower ledges of accumulation.
     bool waterMode = (mode == MODE_RAIN || mode == MODE_STORM);
-    bool canLandOnLedge = waterMode ? ((id % 2u) == 0u) : ((id % 5u) == 0u && p.depth > 0.42);
-    if (u.accumulationEnabled > 0.5 && mode != MODE_FIREFLIES && canLandOnLedge && p.velocity.y > 0.0) {
+    bool canConsiderLedge = waterMode || (p.depth > 0.42);
+    if (u.accumulationEnabled > 0.5 && mode != MODE_FIREFLIES && canConsiderLedge && p.velocity.y > 0.0) {
         uint hit = u.obstacleCount;
         float firstT = 2.0;
         float2 travel = p.position - prevPos;
@@ -477,6 +493,7 @@ kernel void updateWeather(
             if (u.windowTopsEnabled == 0 && obstacles[i].kind < 0.5) continue;
             float4 b = obstacles[i].bounds;
             if (prevPos.y > b.y || p.position.y < b.y) continue;
+            if (!particleCanLandOnObstacle(id, i, waterMode)) continue;
             float t = (b.y - prevPos.y) / max(travel.y, 0.0001);
             float x = prevPos.x + t * travel.x;
             if (t < firstT && x >= b.x && x <= b.x + b.z
@@ -1031,18 +1048,19 @@ fragment float4 particleFragment(
     float core = 1.0 - smoothstep(0.05, 0.15, r);
     float halo = exp(-r * r * 9.0) * (1.0 - smoothstep(0.50, 1.0, r));
     // The body stays faintly visible in the dark phase so a firefly never pops out of existence.
-    float light = max(core * mix(0.10, 1.0, glow), halo * 0.72 * glow);
-    light *= mix(0.60, 1.0, in.depth) * combinedFade;
+    float baseLight = max(core * mix(0.10, 1.0, glow), halo * 0.72 * glow) * mix(0.60, 1.0, in.depth);
+    float light = baseLight * combinedFade;
     if (light < 0.002) discard_fragment();
     // One 8-bit step of dither hides banding in the faint outer halo.
-    light = max(light + (hash11(dot(in.position.xy, float2(0.129898, 0.78233))) - 0.5) / 255.0, 0.0);
+    baseLight = max(baseLight + (hash11(dot(in.position.xy, float2(0.129898, 0.78233))) - 0.5) / 255.0, 0.0);
     float3 warmGold = float3(1.0, 0.82, 0.34);
     float3 softMint = float3(0.60, 0.96, 0.56);
     float3 col = mix(warmGold, softMint, smoothstep(0.68, 1.0, in.colorVariant));
     col = mix(col, float3(1.0, 0.99, 0.90), core * glow * 0.85);
     col = applyComfortColor(col, u.eyeComfort, u.contrastSoftness);
-    // Scale the light before the sRGB conversion. Scaling linear light would flatten the halo into a disc.
-    return float4(srgbToLinear(col * light), light * 0.5);
+    // Shape the halo before sRGB conversion so it stays soft instead of flattening into a disc,
+    // then apply Reading Focus / comfort fade linearly like every other mode so fireflies stay visible over windows.
+    return float4(srgbToLinear(col * baseLight) * combinedFade, light * 0.5);
 }
 
 // MARK: - Fallen Petals & Leaves
@@ -1425,11 +1443,12 @@ fragment float4 debrisFragment(
         float halo = exp(-r * r * 9.0) * (1.0 - smoothstep(0.50, 1.0, r));
         float fadeIn = smoothstep(1.0, 0.82, in.lifeFrac);
         float fadeOut = smoothstep(0.0, 0.35, in.lifeFrac);
-        float light = max(core, halo * 0.72) * pulse * fadeIn * fadeOut * 0.90 * comfortAlpha;
+        float baseLight = max(core, halo * 0.72) * pulse * fadeIn * fadeOut * 0.90;
+        float light = baseLight * comfortAlpha;
         if (light < 0.004) discard_fragment();
         float3 col = mix(float3(1.0, 0.82, 0.34), float3(0.60, 0.96, 0.56), smoothstep(0.55, 0.95, in.colorVariant));
         col = applyComfortColor(mix(col, float3(1.0, 0.99, 0.90), core * 0.8), u.eyeComfort, u.contrastSoftness);
-        return float4(srgbToLinear(col * light), light * 0.5);
+        return float4(srgbToLinear(col * baseLight) * comfortAlpha, light * 0.5);
     }
 
     // 2. Mini autumn leaves gliding from the maple leaf cursor

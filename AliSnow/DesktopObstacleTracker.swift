@@ -237,6 +237,7 @@ enum DockPanel {
 struct DesktopWindowsSnapshot: Sendable {
     var windows: [VisibleWindowInfo] = []
     var dockPanels: [CGRect] = []
+    var fullscreenBackdrops: [CGRect] = []
 }
 
 enum DesktopObstacleScanner {
@@ -330,13 +331,21 @@ enum DesktopObstacleScanner {
     }
 
     /// Detects whether a visible application window (native fullscreen space, video player, game, or presentation)
-    /// completely covers the given display, including the top menu-bar strip.
+    /// completely covers the given display, including native Fullscreen Spaces on notched displays where the app
+    /// window sits below the camera housing while WindowManager hosts a display-sized "Fullscreen Backdrop".
     static func isScreenCoveredByFullscreenWindow(
         windows: [VisibleWindowInfo],
-        screenQuartzRect: CGRect
+        screenQuartzRect: CGRect,
+        fullscreenBackdrops: [CGRect] = []
     ) -> Bool {
         guard screenQuartzRect.width > 1, screenQuartzRect.height > 1 else {
             return false
+        }
+        let hasDisplayBackdrop = fullscreenBackdrops.contains { backdrop in
+            let intersection = backdrop.intersection(screenQuartzRect)
+            return !intersection.isNull
+                && intersection.width >= screenQuartzRect.width - 2.0
+                && intersection.height >= screenQuartzRect.height - 2.0
         }
         for item in windows {
             if item.ownerName == "Finder" || ignoredOwners.contains(item.ownerName) {
@@ -350,6 +359,15 @@ enum DesktopObstacleScanner {
             let coversHeight = intersection.height >= screenQuartzRect.height - 2.0
             let coversTopEdge = item.rect.minY <= screenQuartzRect.minY + 2.0
             if coversWidth && coversHeight && coversTopEdge {
+                return true
+            }
+            // Defense-in-depth for native Fullscreen Spaces (single or Split View, including notched
+            // displays where the window starts below the camera housing): require both WindowManager's
+            // Fullscreen Backdrop and a real app window spanning the display height on that screen.
+            if hasDisplayBackdrop,
+               intersection.width >= screenQuartzRect.width * 0.25,
+               intersection.height >= screenQuartzRect.height - 64.0,
+               item.rect.maxY >= screenQuartzRect.maxY - 2.0 {
                 return true
             }
         }
@@ -390,7 +408,9 @@ enum DesktopObstacleScanner {
 
     /// Collect both kinds of surfaces from the same WindowServer snapshot.
     static func scanWindows(ownProcessID: pid_t, dockPID: pid_t? = nil) -> DesktopWindowsSnapshot {
-        let options: CGWindowListOption = [.optionOnScreenOnly, .excludeDesktopElements]
+        // Omit .excludeDesktopElements so WindowManager's negative-layer "Fullscreen Backdrop"
+        // (which marks native Fullscreen Spaces, including on notched MacBooks) stays visible.
+        let options: CGWindowListOption = [.optionOnScreenOnly]
         guard let infoList = CGWindowListCopyWindowInfo(options, kCGNullWindowID) as? [[String: Any]] else {
             return DesktopWindowsSnapshot()
         }
@@ -398,14 +418,29 @@ enum DesktopObstacleScanner {
         var snapshot = DesktopWindowsSnapshot()
         snapshot.windows.reserveCapacity(24)
         let dockLayer = Int(CGWindowLevelForKey(.dockWindow))
+        // WindowManager hosts a display-sized "Fullscreen Backdrop" at desktopWindow + 1 on native
+        // Fullscreen Spaces. Check layer + owner (not kCGWindowName, which macOS redacts without Screen Recording).
+        let fullscreenBackdropLayer = Int(CGWindowLevelForKey(.desktopWindow)) + 1
         for info in infoList {
-            guard let layer = info[kCGWindowLayer as String] as? Int, layer == 0 || (dockPID != nil && layer == dockLayer) else {
+            guard let layer = info[kCGWindowLayer as String] as? Int else {
+                continue
+            }
+            let owner = (info[kCGWindowOwnerName as String] as? String) ?? ""
+            if layer < 0 {
+                if layer == fullscreenBackdropLayer,
+                   owner == "WindowManager",
+                   let boundsDict = info[kCGWindowBounds as String] as? [String: Any],
+                   let rect = CGRect(dictionaryRepresentation: boundsDict as CFDictionary) {
+                    snapshot.fullscreenBackdrops.append(rect)
+                }
+                continue
+            }
+            guard layer == 0 || (dockPID != nil && layer == dockLayer) else {
                 continue
             }
             if let pid = info[kCGWindowOwnerPID as String] as? pid_t, pid == ownProcessID {
                 continue
             }
-            let owner = (info[kCGWindowOwnerName as String] as? String) ?? ""
             if let alpha = info[kCGWindowAlpha as String] as? Double, alpha < 0.2 {
                 continue
             }
@@ -430,7 +465,6 @@ enum DesktopObstacleScanner {
             }
             let winNum = (info[kCGWindowNumber as String] as? NSNumber)?.uint64Value ?? UInt64(snapshot.windows.count + 1)
             snapshot.windows.append(VisibleWindowInfo(windowID: winNum, rect: rect, ownerName: owner))
-            if dockPID == nil && snapshot.windows.count == maxScannedWindows { break }
         }
         return snapshot
     }

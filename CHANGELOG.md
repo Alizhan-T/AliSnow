@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Weather now hides over native fullscreen apps and video on MacBooks with a notch.
+- Turning weather off no longer makes it flash brighter or snaps the snow off windows.
+- Windows below a maximized background window collect snow again, and weather keeps falling beneath stacked windows.
+- Fireflies stay visible over windows with Reading Focus on.
 - Snow on a window or folder no longer shows through other windows in front of it, and nothing lands on covered edges.
 - Switching Spaces or bringing a window to the front no longer sets off avalanches from every covered window.
 - Snow falls right after a window is closed or minimized with the mouse instead of hanging in the air for up to 2.5 seconds.
