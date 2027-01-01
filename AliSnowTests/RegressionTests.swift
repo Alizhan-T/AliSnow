@@ -1,5 +1,6 @@
 import AppKit
 import Metal
+import MetalKit
 import simd
 import XCTest
 @testable import AliSnow
@@ -653,6 +654,72 @@ final class RegressionTests: XCTestCase {
         for _ in 0..<60 { transition.step(deltaTime: 1.0 / 30) }
         XCTAssertEqual(transition.presence, 0)
         XCTAssertFalse(transition.isRunning)
+    }
+
+    func testReduceMotionAppliesWithoutAutoComfort() {
+        let environment = ComfortEnvironment(hourOfDay: 23, displayBrightness: 0.1, reduceMotion: true, lowPowerMode: true)
+        let comfort = ComfortPolicy.evaluate(
+            comfortModeEnabled: false, userEyeComfort: 0, autoComfortEnabled: false, environment: environment)
+        XCTAssertFalse(comfort.allowLightning)
+        XCTAssertLessThanOrEqual(comfort.motionScale, 0.42)
+        XCTAssertEqual(comfort.eyeComfort, 0, "Night, brightness and Low Power still belong to Auto-Comfort")
+        XCTAssertTrue(comfort.activeReasons.isEmpty)
+    }
+
+    func testDisplayBrightnessIsNormalizedWhenAvailable() {
+        if let level = ComfortPolicy.currentDisplayBrightness() {
+            XCTAssertTrue((0...1).contains(level))
+        }
+    }
+
+    func testSceneClockKeepsRunningForWeeks() {
+        var clock = SceneClock(elapsed: 60 * 60 * 24 * 30)
+        let start = clock.elapsed
+        for _ in 0..<60 { clock.advance(by: 1.0 / 60) }
+        XCTAssertEqual(clock.elapsed - start, 1, accuracy: 0.001)
+        XCTAssertLessThan(clock.shaderTime, Float(SceneClock.shaderPeriod))
+        let before = clock.shaderTime
+        clock.advance(by: 1.0 / 60)
+        XCTAssertGreaterThan(clock.shaderTime, before)
+    }
+
+    @MainActor
+    func testWeatherSwitchAndPowerOffAlwaysFinish() throws {
+        guard MTLCreateSystemDefaultDevice() != nil else { throw XCTSkip("Metal device unavailable") }
+        let view = MTKView(frame: CGRect(x: 0, y: 0, width: 320, height: 200))
+        let renderer = try SnowRenderer(mtkView: view)
+        renderer.fadesOutWhenStopped = true
+        // Drive frames by hand until the condition holds; each frame advances at least 1/240 s.
+        func run(until done: () -> Bool) -> Bool {
+            let deadline = Date().addingTimeInterval(6)
+            while !done() && Date() < deadline {
+                renderer.draw(in: view)
+                RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+            }
+            return done()
+        }
+        func settle() {
+            let end = Date().addingTimeInterval(0.4)
+            _ = run { Date() >= end }
+        }
+
+        settle()
+        renderer.requestWeatherMode(.sakura)
+        XCTAssertEqual(renderer.weatherMode, .snow, "The old weather leaves before the new one arrives")
+        XCTAssertTrue(run { renderer.weatherMode == .sakura })
+
+        settle()
+        renderer.isSnowing = false
+        XCTAssertTrue(renderer.isDrawingScene, "Switching off fades instead of cutting")
+        XCTAssertTrue(run { !renderer.isDrawingScene })
+
+        // Switch weather, turn off, then return to the old weather while everything is still fading.
+        renderer.isSnowing = true
+        settle()
+        renderer.requestWeatherMode(.autumn)
+        renderer.isSnowing = false
+        renderer.requestWeatherMode(.sakura)
+        XCTAssertTrue(run { !renderer.isDrawingScene }, "The overlay must not keep running after it was switched off")
     }
 
     /// Renders real shader output off screen, attaches it to the test report and checks what must be visible.

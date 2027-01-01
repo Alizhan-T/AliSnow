@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Fixed Auto-Comfort never reacting to low screen brightness on Apple silicon.
+- Reduce Motion now always calms the animation and disables lightning, even with Auto-Comfort off.
+- Fixed animation losing precision and eventually freezing after days of continuous running.
 - Weather changes and the on/off switch fade smoothly: particles thin out one by one, drifts sink, and the next weather gathers in. Lock, sleep and fullscreen still hide the overlay at once.
 - Sakura and Autumn pile up as individual overlapping petals and leaves on the bottom edge, windows and folders, and falling ones share the same shapes.
 - Fireflies have a soft halo and a natural rhythm: they light up, fade and dart to a new spot in the dark.
