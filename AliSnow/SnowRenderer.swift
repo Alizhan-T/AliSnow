@@ -29,6 +29,55 @@ struct SnowDebris {
     var trailStyle: Float
 }
 
+/// Hands out debris slots from the front of the buffer so the GPU only visits slots that can hold live debris.
+/// Keeps its own clock, advanced by the same time step that ages debris on the GPU.
+struct DebrisSlots {
+    /// Extra hold time so a slot is never reused or skipped before the GPU has retired it.
+    static let graceSeconds: Double = 0.15
+
+    private var expiry: [Double]
+    private var clock: Double = 0
+    private var searchStart = 0
+    private var overflowIndex = 0
+    /// Every live slot is below this index. Zero means there is nothing to simulate or draw.
+    private(set) var usedCount = 0
+
+    init(capacity: Int) {
+        expiry = Array(repeating: 0, count: capacity)
+    }
+
+    mutating func advance(by deltaTime: Float) {
+        clock += Double(deltaTime)
+        while usedCount > 0 && expiry[usedCount - 1] <= clock {
+            usedCount -= 1
+        }
+        searchStart = 0
+    }
+
+    mutating func allocate(life: Float) -> Int {
+        while searchStart < usedCount && expiry[searchStart] > clock {
+            searchStart += 1
+        }
+        let slot: Int
+        if searchStart < expiry.count {
+            slot = searchStart
+            searchStart += 1
+        } else {
+            slot = overflowIndex
+            overflowIndex = (overflowIndex + 1) % expiry.count
+        }
+        expiry[slot] = clock + Double(life) + Self.graceSeconds
+        usedCount = max(usedCount, slot + 1)
+        return slot
+    }
+
+    mutating func removeAll() {
+        usedCount = 0
+        searchStart = 0
+        overflowIndex = 0
+    }
+}
+
 struct WeatherUniforms {
     var viewportSize: SIMD2<Float>
     var mousePosition: SIMD2<Float>
@@ -133,8 +182,8 @@ final class SnowRenderer: NSObject, MTKViewDelegate {
     private weak var mtkView: MTKView?
     private let maxParticleCount: Int
     private var activeParticleCount: Int
-    private var debrisWriteIndex: Int = 0
-    private var debrisActiveUntil: Float = 0
+    private var debrisSlots = DebrisSlots(capacity: SnowRenderer.maxDebrisCount)
+    private var framePacer = FramePacer()
     private var cachedPeakDrift: Float = 0
     private var lastPeakDriftCheckTime: Float = -10
     private var cachedBoundsSize: CGSize = .zero
@@ -234,6 +283,8 @@ final class SnowRenderer: NSObject, MTKViewDelegate {
     var newYearCursorEnabled: Bool = true
     /// Weather-matched particle trail streaming from the cursor.
     var cursorTrailEnabled: Bool = true
+    /// Lowers the frame rate while the pointer and windows are still.
+    var adaptiveFrameRateEnabled: Bool = true
     var intensityMultiplier: Double = 1.0 {
         didSet { recalculateActiveParticles() }
     }
@@ -524,13 +575,22 @@ final class SnowRenderer: NSObject, MTKViewDelegate {
             displayMaxFPS: displayMax
         )
         currentEffectiveFPS = resolved
-        if view.preferredFramesPerSecond != resolved {
-            view.preferredFramesPerSecond = resolved
+        applyFrameRate()
+    }
+
+    private func applyFrameRate() {
+        guard let view = mtkView else { return }
+        let next = adaptiveFrameRateEnabled
+            ? framePacer.frameRate(target: currentEffectiveFPS, mode: weatherMode)
+            : currentEffectiveFPS
+        if view.preferredFramesPerSecond != next {
+            view.preferredFramesPerSecond = next
         }
     }
 
     func summonSanta() {
         guard weatherMode.supportsSantaPlow else { return }
+        framePacer.noteActivity(now: CACurrentMediaTime())
         let scale = Float(mtkView?.window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2.0)
         santaState.summon(viewportWidth: viewportSize.x, scale: scale)
     }
@@ -586,9 +646,7 @@ final class SnowRenderer: NSObject, MTKViewDelegate {
         trailStyle: Float = 0
     ) {
         let ptr = debrisBuffer.contents().bindMemory(to: SnowDebris.self, capacity: Self.maxDebrisCount)
-        let idx = debrisWriteIndex % Self.maxDebrisCount
-        debrisWriteIndex = (debrisWriteIndex + 1) % Self.maxDebrisCount
-        debrisActiveUntil = max(debrisActiveUntil, elapsedTime + life + 0.15)
+        let idx = debrisSlots.allocate(life: life)
 
         ptr[idx] = SnowDebris(
             position: position,
@@ -995,6 +1053,7 @@ final class SnowRenderer: NSObject, MTKViewDelegate {
 
     func clearAccumulation(animated: Bool = false) {
         finishSharedBufferWork()
+        if animated { framePacer.noteActivity(now: CACurrentMediaTime()) }
         if animated && isSnowing && viewportSize.x > 1 && supportsSolidDebris {
             let scale = Float(mtkView?.window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2.0)
             let smoothBottom = smoothedBottomBuffer.contents().bindMemory(to: Float.self, capacity: Self.heightmapBinCount)
@@ -1033,7 +1092,7 @@ final class SnowRenderer: NSObject, MTKViewDelegate {
 
         if !animated {
             memset(debrisBuffer.contents(), 0, debrisBuffer.length)
-            debrisActiveUntil = 0
+            debrisSlots.removeAll()
         }
         cachedPeakDrift = 0
         memset(bottomHeightmapBuffer.contents(), 0, bottomHeightmapBuffer.length)
@@ -1226,6 +1285,13 @@ final class SnowRenderer: NSObject, MTKViewDelegate {
         }
 
         elapsedTime += dt
+        debrisSlots.advance(by: dt)
+        framePacer.update(
+            now: now,
+            pointer: pointer,
+            sceneIsBusy: !obstacleInterpolator.isSettled || santaState.isActive
+        )
+        applyFrameRate()
         stepAndUploadObstacles(deltaTime: dt)
         spawnSnowflakeDust(deltaTime: dt, scale: scale)
         spawnCursorSnowAndSparkles(
@@ -1260,7 +1326,8 @@ final class SnowRenderer: NSObject, MTKViewDelegate {
             spawnSantaPlowSpray(bladeX: santaStep.bladeX, direction: santaStep.direction, scale: scale)
         }
 
-        let hasActiveDebris = elapsedTime <= debrisActiveUntil
+        let liveDebrisCount = debrisSlots.usedCount
+        let hasActiveDebris = liveDebrisCount > 0
 
         // Occasional realistic lightning flash in Storm mode (disabled automatically under Reduce Motion)
         if weatherMode == .storm && allowLightning {
@@ -1297,7 +1364,7 @@ final class SnowRenderer: NSObject, MTKViewDelegate {
             santaCenterX: santaState.centerX,
             santaDirection: santaStep.direction,
             windowTopsEnabled: windowTopsEnabled ? 1 : 0,
-            debrisCount: UInt32(Self.maxDebrisCount),
+            debrisCount: UInt32(liveDebrisCount),
             particleCount: UInt32(activeParticleCount),
             weatherMode: weatherMode.shaderIndex,
             obstacleCount: UInt32(obstacleCount),
@@ -1333,7 +1400,7 @@ final class SnowRenderer: NSObject, MTKViewDelegate {
 
                 let debrisGroup = min(updateDebrisPipeline.maxTotalThreadsPerThreadgroup, 128)
                 computeEncoder.dispatchThreads(
-                    MTLSize(width: Self.maxDebrisCount, height: 1, depth: 1),
+                    MTLSize(width: liveDebrisCount, height: 1, depth: 1),
                     threadsPerThreadgroup: MTLSize(width: debrisGroup, height: 1, depth: 1)
                 )
             }
@@ -1408,7 +1475,7 @@ final class SnowRenderer: NSObject, MTKViewDelegate {
                     type: .triangle,
                     vertexStart: 0,
                     vertexCount: 6,
-                    instanceCount: Self.maxDebrisCount
+                    instanceCount: liveDebrisCount
                 )
             }
 

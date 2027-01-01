@@ -632,6 +632,7 @@ final class SnowOverlayManager: ObservableObject {
             renderer.intensityMultiplier = effectiveComfort.intensityMultiplier
             renderer.intensity = settings.intensity
             renderer.windStrength = Float(settings.windStrength)
+            renderer.adaptiveFrameRateEnabled = settings.adaptiveFrameRateEnabled
             renderer.updateTargetFPS(settings.targetFPS, autoThrottleLowPower: settings.autoThrottleLowPower)
             renderer.isSnowing = shouldRender
 
