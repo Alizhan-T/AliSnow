@@ -3,7 +3,7 @@
 ## Unreleased
 
 - Weather changes and the on/off switch fade smoothly: particles thin out one by one, drifts sink, and the next weather gathers in. Lock, sleep and fullscreen still hide the overlay at once.
-- Sakura and Autumn pile up as individual overlapping petals and leaves on the bottom edge, windows and folders.
+- Sakura and Autumn pile up as individual overlapping petals and leaves on the bottom edge, windows and folders, and falling ones share the same shapes.
 - Fireflies have a soft halo and a natural rhythm: they light up, fade and dart to a new spot in the dark.
 - Adaptive Frame Rate: after 3 seconds without cursor or window movement, a display drops to 20 FPS (30 FPS in Blizzard, Rain and Storm) and returns to the target rate on movement. Turn it off in Settings → Performance.
 - Debris and the cursor trail simulate and draw only the slots in use instead of all 2048 on every frame.
