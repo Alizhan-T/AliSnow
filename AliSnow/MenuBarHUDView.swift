@@ -314,7 +314,8 @@ struct MenuBarHUDView: View {
 
     private var cursorCharmActiveBinding: Binding<Bool> {
         Binding(
-            get: { settings.newYearCursorEnabled || settings.cursorSnowflakeEnabled },
+            // The ice crystal only exists in Snow and Blizzard, so elsewhere it must not light up the button.
+            get: { settings.newYearCursorEnabled || (settings.cursorSnowflakeEnabled && settings.weatherMode.supportsSantaPlow) },
             set: { enabled in
                 settings.newYearCursorEnabled = enabled
                 if !enabled {

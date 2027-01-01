@@ -729,6 +729,11 @@ final class RegressionTests: XCTestCase {
         let queue = try XCTUnwrap(device.makeCommandQueue())
         for mode in [WeatherMode.snow, .sakura, .autumn, .fireflies] {
             let full = try renderScene(mode: mode, presence: 1, device: device, library: library, queue: queue)
+            if mode != .fireflies {
+                let covered = try renderScene(
+                    mode: mode, presence: 1, coverLedge: true, device: device, library: library, queue: queue)
+                XCTAssertLessThan(covered, full - 500, "\(mode) ledge shows through the window in front of it")
+            }
             let half = try renderScene(mode: mode, presence: 0.5, device: device, library: library, queue: queue)
             let hidden = try renderScene(mode: mode, presence: 0, device: device, library: library, queue: queue)
             XCTAssertGreaterThan(full, 1000, "\(mode) draws nothing")
@@ -740,7 +745,7 @@ final class RegressionTests: XCTestCase {
 
     /// Returns the sum of alpha over the frame, in fully opaque pixels.
     private func renderScene(
-        mode: WeatherMode, presence: Float, device: MTLDevice, library: MTLLibrary, queue: MTLCommandQueue
+        mode: WeatherMode, presence: Float, coverLedge: Bool = false, device: MTLDevice, library: MTLLibrary, queue: MTLCommandQueue
     ) throws -> Double {
         let width = 1000, height = 600, bins = 256
         func noise(_ value: Int) -> Float {
@@ -757,14 +762,15 @@ final class RegressionTests: XCTestCase {
             )
         }
         let heights = (0..<bins).map { 0.45 + 0.4 * sin(Float($0) * 0.06) }
-        var windows = [ObstacleRect(bounds: SIMD4(220, 200, 560, 220), kind: 0, weight: 1)]
+        var windows = [ObstacleRect(bounds: SIMD4(220, 200, 560, 220), kind: 0, weight: 1, zOrder: 1)]
+        if coverLedge { windows.append(ObstacleRect(bounds: SIMD4(360, 120, 240, 300), kind: 0, weight: 1)) }
         let caps: [Float] = [0.7]
         var uniforms = WeatherUniforms(
             viewportSize: SIMD2(Float(width), Float(height)), mousePosition: .zero, prevMousePosition: .zero, mouseVelocity: .zero,
             deltaTime: 1.0 / 30, time: 12, windStrength: 0, cursorRadius: 0, cursorEnabled: 0, backingScale: 2,
             lightningFlash: 0, accumulationEnabled: 1, eyeComfort: 0, readingFocusStrength: 0, motionScale: 1,
             contrastSoftness: 0, santaActive: 0, santaCenterX: 0, santaDirection: 1, windowTopsEnabled: 1,
-            debrisCount: 0, particleCount: UInt32(count), weatherMode: mode.shaderIndex, obstacleCount: 1,
+            debrisCount: 0, particleCount: UInt32(count), weatherMode: mode.shaderIndex, obstacleCount: UInt32(windows.count),
             heightmapBins: UInt32(bins), presence: presence
         )
 
@@ -808,11 +814,12 @@ final class RegressionTests: XCTestCase {
         encoder.setVertexBytes(caps, length: MemoryLayout<Float>.stride, index: 1)
         encoder.setVertexBytes(&uniforms, length: uniformLength, index: 2)
         encoder.setFragmentBytes(&uniforms, length: uniformLength, index: 0)
+        encoder.setFragmentBytes(&windows, length: MemoryLayout<ObstacleRect>.stride * windows.count, index: 1)
         encoder.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4, instanceCount: 1)
         encoder.setRenderPipelineState(try pipeline("particleVertex", "particleFragment"))
         encoder.setVertexBuffer(particleBuffer, offset: 0, index: 0)
         encoder.setVertexBytes(&uniforms, length: uniformLength, index: 1)
-        encoder.setVertexBytes(&windows, length: MemoryLayout<ObstacleRect>.stride, index: 2)
+        encoder.setVertexBytes(&windows, length: MemoryLayout<ObstacleRect>.stride * windows.count, index: 2)
         encoder.setFragmentBytes(&uniforms, length: uniformLength, index: 0)
         encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 6, instanceCount: count)
         encoder.endEncoding()
@@ -846,7 +853,7 @@ final class RegressionTests: XCTestCase {
             intent: .defaultIntent))
         let png = try XCTUnwrap(NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:]))
         let attachment = XCTAttachment(data: png, uniformTypeIdentifier: "public.png")
-        attachment.name = "\(mode.rawValue)-presence-\(presence).png"
+        attachment.name = "\(mode.rawValue)-presence-\(presence)\(coverLedge ? "-covered" : "").png"
         attachment.lifetime = .keepAlways
         add(attachment)
         return Double(alpha) / 255

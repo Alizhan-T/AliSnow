@@ -651,11 +651,22 @@ final class SnowRenderer: NSObject, MTKViewDelegate {
         santaState.summon(viewportWidth: viewportSize.x, scale: scale)
     }
 
-    func updateObstacles(_ obstacles: [TrackedObstacle]) {
+    /// True when a window in front of stacking position `zOrder` covers the point.
+    private func isCovered(_ point: SIMD2<Float>, zOrder: Float, rects: UnsafeMutablePointer<ObstacleRect>) -> Bool {
+        for index in 0..<obstacleCount {
+            let rect = rects[index]
+            guard rect.kind < 0.5, rect.weight > 0.5, rect.zOrder < zOrder - 0.5 else { continue }
+            let b = rect.bounds
+            if point.x > b.x && point.x < b.x + b.z && point.y > b.y + 1 && point.y < b.y + b.w { return true }
+        }
+        return false
+    }
+
+    func updateObstacles(_ obstacles: [TrackedObstacle], avalanches: Bool = true) {
         let scale = Float(mtkView?.window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2.0)
         let events = obstacleInterpolator.updateTargets(obstacles, rapidMoveThresholdPx: 32.0 * scale)
 
-        guard isSnowing && accumulationEnabled && weatherMode.supportsAccumulation && !events.isEmpty else {
+        guard avalanches && isSnowing && accumulationEnabled && weatherMode.supportsAccumulation && !events.isEmpty else {
             return
         }
 
@@ -794,7 +805,8 @@ final class SnowRenderer: NSObject, MTKViewDelegate {
                 let depth = caps[slot * capStride + bin]
                 let y = max(b.y - depth * 16 * scale, min(b.y, point.y))
                 let contact = SIMD2<Float>(x, y)
-                if depth > 0.03 && simd_distance_squared(point, contact) <= hitRadius * hitRadius {
+                if depth > 0.03 && simd_distance_squared(point, contact) <= hitRadius * hitRadius
+                    && !isCovered(SIMD2<Float>(x, b.y), zOrder: rect.zOrder, rects: rects) {
                     spawnBrushPowder(at: contact, velocity: mouseVel.x, speed: speedNorm, scale: scale)
                 }
             }
@@ -1507,6 +1519,7 @@ final class SnowRenderer: NSObject, MTKViewDelegate {
                     renderEncoder.setVertexBuffer(smoothedCapsBuffer, offset: 0, index: 1)
                     renderEncoder.setVertexBytes(&uniforms, length: MemoryLayout<WeatherUniforms>.stride, index: 2)
                     renderEncoder.setFragmentBytes(&uniforms, length: MemoryLayout<WeatherUniforms>.stride, index: 0)
+                    renderEncoder.setFragmentBuffer(obstacleBuffer, offset: 0, index: 1)
                     renderEncoder.drawPrimitives(
                         type: .triangleStrip,
                         vertexStart: 0,

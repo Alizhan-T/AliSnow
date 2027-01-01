@@ -498,6 +498,7 @@ final class AliSnowLogicTests: XCTestCase {
             cachedFolderRects: [],
             cachedWindows: [frontWindow, hiddenBehind]
         )
-        XCTAssertEqual(obstacles.map(\.id), [10], "Completely occluded background window should not inject phantom ledges or Reading Focus splits")
+        XCTAssertEqual(obstacles.map(\.id), [10, obstacles.last?.id], "A hidden window stays tracked so it does not count as closed")
+        XCTAssertEqual(obstacles.filter { $0.rect.weight > 0 }.map(\.id), [10], "Completely occluded background window should not inject phantom ledges or Reading Focus splits")
     }
 }

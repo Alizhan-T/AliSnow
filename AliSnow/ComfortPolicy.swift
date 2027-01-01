@@ -183,7 +183,7 @@ struct WeatherTransition: Equatable, Sendable {
 /// loses whole frames after about a week and freezes every animation driven by it.
 struct SceneClock: Sendable {
     /// Keeps the value handed to the shaders small enough for smooth 32-bit math.
-    static let shaderPeriod: Double = 4 * 60 * 60
+    static let shaderPeriod: Double = 60 * 60
 
     private(set) var elapsed: Double = 0
     var shaderTime: Float { Float(elapsed.truncatingRemainder(dividingBy: Self.shaderPeriod)) }
