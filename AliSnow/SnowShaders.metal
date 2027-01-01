@@ -290,14 +290,19 @@ static inline bool isCovered(float2 pt, float zOrder, const device ObstacleRect 
     return false;
 }
 
-/// Picks a uniform subset of particles for each ledge independently so an upper window
-/// (such as a maximized window in the background) never starves lower windows below it.
+/// Decides which particles a ledge may catch. Every ledge draws its own share, so an upper window
+/// (such as a maximized one in the background) never starves the windows below it. A fixed part of the
+/// particles (60% of flakes, 25% of drops) lands on no ledge at all, so the weather never runs dry
+/// beneath a stack of windows.
 static inline bool particleCanLandOnObstacle(uint id, uint obstacleIndex, bool waterMode) {
-    uint mod = waterMode ? 2u : 5u;
-    if (obstacleIndex == 0u) return (id % mod) == 0u;
-    uint h = (id * 2654435761u) ^ (obstacleIndex * 2246822519u);
-    h ^= (h >> 16);
-    return (h % mod) == 0u;
+    if (waterMode ? (id % 4u == 3u) : (id % 5u > 1u)) return false;
+    if (obstacleIndex == 0u) return waterMode ? (id % 2u == 0u) : (id % 5u == 0u);
+    // Full avalanche mix: a plain multiply and xor leaves the choices of different ledges correlated.
+    uint h = id * 2654435761u + obstacleIndex * 2246822519u;
+    h ^= h >> 16; h *= 0x85ebca6bu;
+    h ^= h >> 13; h *= 0xc2b2ae35u;
+    h ^= h >> 16;
+    return (h & 1u) == 0u;
 }
 
 static inline void depositHeight(

@@ -1190,6 +1190,67 @@ final class RegressionTests: XCTestCase {
         XCTAssertGreaterThan(caps[1], 0, "Lower foreground window must not be starved by an upper background window")
     }
 
+    func testWeatherStillFallsBeneathStackOfWindows() throws {
+        guard let device = MTLCreateSystemDefaultDevice() else { throw XCTSkip("Metal device unavailable") }
+        let library = try shaderLibrary(on: device)
+        let pipeline = try device.makeComputePipelineState(function: XCTUnwrap(library.makeFunction(name: "updateWeather")))
+        let queue = try XCTUnwrap(device.makeCommandQueue())
+        let count = 1000, ledges = 6
+
+        for (mode, minimumShare) in [(WeatherMode.snow, 0.55), (.rain, 0.20), (.storm, 0.20)] {
+            let particles = (0..<count).map { index in
+                WeatherParticle(
+                    position: SIMD2<Float>(300 + Float(index) * 0.4, 30), velocity: SIMD2<Float>(0, 600),
+                    size: 3, depth: 0.9, phase: 0, alpha: 1, rotation: 0, spinSpeed: 0, colorVariant: 0.2, splashTimer: 0)
+            }
+            // Cascaded windows, each lower one in front, so every top edge is visible.
+            let obstacles = (0..<ledges).map { index in
+                ObstacleRect(
+                    bounds: SIMD4<Float>(0, 40 + Float(index) * 15, 1000, 900), kind: 0, weight: 1, capBins: 1,
+                    zOrder: Float(ledges - index))
+            }
+            var uniforms = WeatherUniforms(
+                viewportSize: .init(1000, 2000), mousePosition: .zero, prevMousePosition: .zero, mouseVelocity: .zero,
+                deltaTime: 1.0 / 60, time: 1, windStrength: 0, cursorRadius: 0, cursorEnabled: 0, backingScale: 1,
+                lightningFlash: 0, accumulationEnabled: 1, eyeComfort: 0, readingFocusStrength: 0, motionScale: 1,
+                contrastSoftness: 0, santaActive: 0, santaCenterX: 0, santaDirection: 1, windowTopsEnabled: 1,
+                debrisCount: 0, particleCount: UInt32(count), weatherMode: mode.shaderIndex, obstacleCount: UInt32(ledges),
+                heightmapBins: 1, capStride: 1, capWorkWidth: 1)
+            let particleBuffer = try XCTUnwrap(device.makeBuffer(
+                bytes: particles, length: MemoryLayout<WeatherParticle>.stride * count, options: .storageModeShared))
+            let zeros = [UInt32](repeating: 0, count: ledges)
+            func zeroBuffer() throws -> MTLBuffer {
+                try XCTUnwrap(device.makeBuffer(bytes: zeros, length: ledges * 4, options: .storageModeShared))
+            }
+            let floor = try zeroBuffer(), caps = try zeroBuffer(), smoothed = try zeroBuffer()
+
+            for _ in 0..<16 {
+                let command = try XCTUnwrap(queue.makeCommandBuffer())
+                let encoder = try XCTUnwrap(command.makeComputeCommandEncoder())
+                encoder.setComputePipelineState(pipeline)
+                encoder.setBuffer(particleBuffer, offset: 0, index: 0)
+                encoder.setBytes(&uniforms, length: MemoryLayout<WeatherUniforms>.stride, index: 1)
+                encoder.setBytes(obstacles, length: MemoryLayout<ObstacleRect>.stride * ledges, index: 2)
+                encoder.setBuffer(floor, offset: 0, index: 3)
+                encoder.setBuffer(caps, offset: 0, index: 4)
+                encoder.setBuffer(smoothed, offset: 0, index: 5)
+                encoder.dispatchThreads(
+                    MTLSize(width: count, height: 1, depth: 1), threadsPerThreadgroup: MTLSize(width: 20, height: 1, depth: 1))
+                encoder.endEncoding()
+                command.commit()
+                command.waitUntilCompleted()
+                XCTAssertNil(command.error)
+            }
+
+            let result = particleBuffer.contents().assumingMemoryBound(to: WeatherParticle.self)
+            let passed = (0..<count).filter { result[$0].position.y > 125 }.count
+            XCTAssertGreaterThan(Double(passed) / Double(count), minimumShare, "\(mode) runs dry beneath stacked windows")
+            let depths = caps.contents().assumingMemoryBound(to: UInt32.self)
+            XCTAssertGreaterThan(depths[0], 0)
+            XCTAssertGreaterThan(depths[1], 0, "\(mode) starves the second ledge")
+        }
+    }
+
     func testFirefliesStayVisibleUnderDefaultReadingFocus() throws {
         guard let device = MTLCreateSystemDefaultDevice() else { throw XCTSkip("Metal device unavailable") }
         let library = try shaderLibrary(on: device)
