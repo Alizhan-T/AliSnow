@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Adaptive Frame Rate: after 3 seconds without cursor or window movement, a display drops to 20 FPS (30 FPS in Blizzard, Rain and Storm) and returns to the target rate on movement. Turn it off in Settings → Performance.
+- Debris and the cursor trail simulate and draw only the slots in use instead of all 2048 on every frame.
 - A sparkling ice-crystal snowflake floats after the cursor in Snow and Blizzard modes: it spins, leans into its motion, flashes when it catches the light, twinkles at the tips and sheds a little snow dust when flying fast. Toggle it in Settings → **Snowflake Follows Cursor**.
 
 ## [1.3.3](https://github.com/Alizhan-T/AliSnow/releases/tag/v1.3.3) · 2026-12-18

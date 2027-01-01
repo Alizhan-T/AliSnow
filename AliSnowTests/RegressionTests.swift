@@ -608,6 +608,61 @@ final class RegressionTests: XCTestCase {
         XCTAssertTrue(settings.cursorTrailEnabled)
     }
 
+    func testDebrisSlotsCoverOnlyLiveDebris() {
+        var slots = DebrisSlots(capacity: 2048)
+        XCTAssertEqual(slots.usedCount, 0)
+
+        // A resting cursor trail must stay in a handful of slots instead of walking through the buffer.
+        for frame in 0..<3000 {
+            slots.advance(by: 1.0 / 30)
+            if frame % 5 == 0 { _ = slots.allocate(life: 2) }
+            XCTAssertLessThanOrEqual(slots.usedCount, 16)
+        }
+        for _ in 0..<90 { slots.advance(by: 1.0 / 30) }
+        XCTAssertEqual(slots.usedCount, 0)
+    }
+
+    func testDebrisSlotsNeverReuseLiveSlotsUntilFull() {
+        var slots = DebrisSlots(capacity: 4)
+        XCTAssertEqual([1, 5, 1, 5].map { slots.allocate(life: $0) }, [0, 1, 2, 3])
+        XCTAssertEqual(slots.allocate(life: 5), 0, "A full buffer overwrites the oldest slot")
+        slots.advance(by: 1.1)
+        XCTAssertEqual(slots.allocate(life: 1), 1, "Overwriting continues while every slot is inside its grace period")
+        slots.advance(by: 0.1)
+        XCTAssertEqual(slots.allocate(life: 1), 2, "An expired slot is reused first")
+        XCTAssertEqual(slots.usedCount, 4)
+        slots.removeAll()
+        XCTAssertEqual(slots.usedCount, 0)
+    }
+
+    func testFramePacerSlowsOnlyWhenNothingMoves() {
+        var pacer = FramePacer()
+        let pointer = SIMD2<Float>(10, 10)
+        pacer.update(now: 0, pointer: pointer, sceneIsBusy: false)
+        pacer.update(now: 2.9, pointer: pointer, sceneIsBusy: false)
+        XCTAssertEqual(pacer.frameRate(target: 60, mode: .snow), 60)
+        pacer.update(now: 3, pointer: pointer, sceneIsBusy: false)
+        XCTAssertEqual(pacer.frameRate(target: 60, mode: .snow), 20)
+        XCTAssertEqual(pacer.frameRate(target: 60, mode: .rain), 30)
+        pacer.update(now: 3.1, pointer: SIMD2<Float>(11, 10), sceneIsBusy: false)
+        XCTAssertEqual(pacer.frameRate(target: 60, mode: .snow), 60)
+        pacer.update(now: 7, pointer: SIMD2<Float>(11, 10), sceneIsBusy: true)
+        XCTAssertEqual(pacer.frameRate(target: 30, mode: .snow), 30)
+    }
+
+    @MainActor
+    func testAdaptiveFrameRateSettingPersists() throws {
+        let suite = "AliSnowTests.adaptive.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let settings = AppSettings(defaults: defaults, syncLaunchAtLogin: false)
+        XCTAssertTrue(settings.adaptiveFrameRateEnabled)
+        settings.adaptiveFrameRateEnabled = false
+        XCTAssertFalse(AppSettings(defaults: defaults, syncLaunchAtLogin: false).adaptiveFrameRateEnabled)
+        settings.resetDefaults()
+        XCTAssertTrue(settings.adaptiveFrameRateEnabled)
+    }
+
     func testFestiveShadersCompileAndCursorSnowTrailFallsGently() throws {
         guard let device = MTLCreateSystemDefaultDevice() else { throw XCTSkip("Metal device unavailable") }
         let library = try shaderLibrary(on: device)

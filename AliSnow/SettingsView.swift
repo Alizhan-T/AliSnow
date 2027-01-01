@@ -331,6 +331,13 @@ struct SettingsView: View {
                 Divider().opacity(0.25)
 
                 Toggle("Auto-throttle to 30 FPS in Low Power Mode", isOn: $settings.autoThrottleLowPower)
+
+                Toggle("Adaptive Frame Rate", isOn: $settings.adaptiveFrameRateEnabled)
+                    .accessibilityIdentifier("adaptiveFrameRate")
+                Text("Lowers the frame rate to save CPU while the cursor and windows are still.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
             }
 
             settingsCard(title: "Live GPU Telemetry") {

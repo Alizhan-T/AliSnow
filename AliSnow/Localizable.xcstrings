@@ -166,6 +166,28 @@
         }
       }
     },
+    "Adaptive Frame Rate": {
+      "extractionState": "manual",
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Адаптивная частота кадров"
+          }
+        }
+      }
+    },
+    "Lowers the frame rate to save CPU while the cursor and windows are still.": {
+      "extractionState": "manual",
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Снижает частоту кадров и нагрузку на процессор, пока курсор и окна неподвижны."
+          }
+        }
+      }
+    },
     "Auto-Comfort (Night, Low Brightness, Reduce Motion, Low Power)": {
       "extractionState": "manual",
       "localizations": {

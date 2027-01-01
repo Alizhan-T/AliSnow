@@ -114,6 +114,40 @@ enum ComfortPolicy {
     }
 }
 
+/// Picks the display frame rate. CPU cost scales with the number of frames submitted, so a display
+/// with a still pointer and still windows drops to a lower rate and returns on the next movement.
+struct FramePacer: Sendable {
+    /// Long enough for avalanches and thrown powder (up to 2.8 s) to finish at the full rate.
+    static let holdSeconds: TimeInterval = 3
+
+    private var lastPointer: SIMD2<Float>?
+    private var lastActivity: TimeInterval = -.infinity
+    private(set) var isIdle = false
+
+    mutating func noteActivity(now: TimeInterval) {
+        lastActivity = now
+        isIdle = false
+    }
+
+    mutating func update(now: TimeInterval, pointer: SIMD2<Float>?, sceneIsBusy: Bool) {
+        if sceneIsBusy || pointer != lastPointer {
+            noteActivity(now: now)
+        }
+        lastPointer = pointer
+        isIdle = now - lastActivity >= Self.holdSeconds
+    }
+
+    /// Fast streaks need 30 FPS to read as motion; slow particles stay smooth at 20.
+    /// Both divide 60 and 120 Hz evenly, which keeps frame spacing regular.
+    func frameRate(target: Int, mode: WeatherMode) -> Int {
+        guard isIdle else { return target }
+        switch mode {
+        case .blizzard, .rain, .storm: return min(target, 30)
+        case .snow, .sakura, .autumn, .fireflies: return min(target, 20)
+        }
+    }
+}
+
 struct OverlayActivityInputs: Equatable, Sendable {
     var userActive: Bool
     var screenLocked: Bool = false

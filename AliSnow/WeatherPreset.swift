@@ -163,6 +163,7 @@ final class AppSettings: ObservableObject {
         static let windowTopsEnabled = "AliSnow.windowTopsEnabled"
         static let targetFPS = "AliSnow.targetFPS"
         static let autoThrottleLowPower = "AliSnow.autoThrottleLowPower"
+        static let adaptiveFrameRateEnabled = "AliSnow.adaptiveFrameRateEnabled"
         static let overlayAboveWindows = "AliSnow.overlayAboveWindows"
         static let comfortModeEnabled = "AliSnow.comfortModeEnabled"
         static let eyeComfort = "AliSnow.eyeComfort"
@@ -205,6 +206,9 @@ final class AppSettings: ObservableObject {
     }
     @Published var autoThrottleLowPower: Bool {
         didSet { defaults.set(autoThrottleLowPower, forKey: Keys.autoThrottleLowPower) }
+    }
+    @Published var adaptiveFrameRateEnabled: Bool {
+        didSet { defaults.set(adaptiveFrameRateEnabled, forKey: Keys.adaptiveFrameRateEnabled) }
     }
     @Published var overlayAboveWindows: Bool {
         didSet { defaults.set(overlayAboveWindows, forKey: Keys.overlayAboveWindows) }
@@ -257,6 +261,7 @@ final class AppSettings: ObservableObject {
         self.windowTopsEnabled = defaults.object(forKey: Keys.windowTopsEnabled) as? Bool ?? true
         self.targetFPS = defaults.object(forKey: Keys.targetFPS) as? Int ?? Self.defaultTargetFPS
         self.autoThrottleLowPower = defaults.object(forKey: Keys.autoThrottleLowPower) as? Bool ?? true
+        self.adaptiveFrameRateEnabled = defaults.object(forKey: Keys.adaptiveFrameRateEnabled) as? Bool ?? true
         self.overlayAboveWindows = defaults.object(forKey: Keys.overlayAboveWindows) as? Bool ?? true
         self.comfortModeEnabled = defaults.object(forKey: Keys.comfortModeEnabled) as? Bool ?? true
         self.eyeComfort = defaults.object(forKey: Keys.eyeComfort) as? Double ?? 0.35
@@ -306,6 +311,7 @@ final class AppSettings: ObservableObject {
         windowTopsEnabled = true
         targetFPS = Self.defaultTargetFPS
         autoThrottleLowPower = true
+        adaptiveFrameRateEnabled = true
         overlayAboveWindows = true
         comfortModeEnabled = true
         eyeComfort = 0.35
