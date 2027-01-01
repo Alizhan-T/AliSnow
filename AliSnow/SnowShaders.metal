@@ -30,7 +30,7 @@ struct ObstacleRect {
     float kind;    // 0 = window, 1 = Finder folder, 2 = Dock
     float weight;  // 0..1 smooth fade weight for Reading Focus & caps
     uint capBins;
-    float pad3;
+    float zOrder;  // Stacking position, smaller is in front
 };
 
 struct SnowDebris {
@@ -280,6 +280,16 @@ static inline float3 applyComfortColor(float3 col, float eyeComfort, float contr
     return softened * peakScale;
 }
 
+/// True when a window in front of stacking position `zOrder` covers the point.
+static inline bool isCovered(float2 pt, float zOrder, const device ObstacleRect *obstacles, uint count) {
+    for (uint i = 0; i < count; i++) {
+        if (obstacles[i].kind >= 0.5 || obstacles[i].weight <= 0.5 || obstacles[i].zOrder >= zOrder - 0.5) continue;
+        float4 b = obstacles[i].bounds;
+        if (pt.x > b.x && pt.x < b.x + b.z && pt.y > b.y + 1.0 && pt.y < b.y + b.w) return true;
+    }
+    return false;
+}
+
 static inline void depositHeight(
     device atomic_uint *heightmap,
     uint bins,
@@ -362,7 +372,9 @@ kernel void updateWeather(
     } else if (mode == MODE_BLIZZARD) {
         float gust = 1.0 + 0.32 * sin(u.time * 1.25 + p.position.y * 0.0025);
         float sway = sin(u.time * mix(1.8, 3.4, p.depth) + p.phase) * mix(32.0, 74.0, p.depth) * s;
-        targetVx = (sway + (u.windStrength * gust + 0.48) * mix(72.0, 178.0, p.depth) * s) * mScale;
+        // The base push follows the chosen direction, so a light left wind never blows right.
+        float push = 0.48 * clamp(u.windStrength * 4.0, -1.0, 1.0);
+        targetVx = (sway + (u.windStrength * gust + push) * mix(72.0, 178.0, p.depth) * s) * mScale;
         targetVy = mix(68.0, 175.0, p.depth) * s * mScale;
         relaxRate = 3.0;
         p.rotation += p.spinSpeed * 0.95 * mScale * dt;
@@ -467,7 +479,8 @@ kernel void updateWeather(
             if (prevPos.y > b.y || p.position.y < b.y) continue;
             float t = (b.y - prevPos.y) / max(travel.y, 0.0001);
             float x = prevPos.x + t * travel.x;
-            if (t < firstT && x >= b.x && x <= b.x + b.z) {
+            if (t < firstT && x >= b.x && x <= b.x + b.z
+                && !isCovered(float2(x, b.y), obstacles[i].zOrder, obstacles, u.obstacleCount)) {
                 firstT = t;
                 hit = i;
             }
@@ -642,7 +655,9 @@ kernel void smoothAccumulation(
             float x = obs.bounds.x + t * obs.bounds.z;
             float base = obs.bounds.y + 2.0 * s;
             float height = ((obs.kind > 0.5 ? 16.0 : 14.0) * smoothedCaps[capIndex] + 3.0) * s;
-            cap *= 1.0 - snowBrush(x, base - height, base, u);
+            if (!isCovered(float2(x, obs.bounds.y), obs.zOrder, obstacles, u.obstacleCount)) {
+                cap *= 1.0 - snowBrush(x, base - height, base, u);
+            }
         } else if (u.cursorEnabled > 0.5 && cap > 0.005) {
             float4 b = obs.bounds;
             float2 midPt = closestPointOnSegment(float2(b.x + b.z * 0.5, b.y), u.prevMousePosition, u.mousePosition);
@@ -747,7 +762,8 @@ kernel void updateDebris(
             if (obstacles[i].weight < 0.5) continue;
             if (u.windowTopsEnabled == 0 && obstacles[i].kind < 0.5) continue;
             float4 b = obstacles[i].bounds;
-            if (d.position.x >= b.x && d.position.x <= (b.x + b.z)) {
+            if (d.position.x >= b.x && d.position.x <= (b.x + b.z)
+                && !isCovered(float2(d.position.x, b.y), obstacles[i].zOrder, obstacles, u.obstacleCount)) {
                 float topY = b.y;
                 if (prevPos.y <= topY + 6.0 * s && d.position.y >= topY - 2.0 * s && d.position.y <= topY + 26.0 * s) {
                     depositOnCap(obstacleCaps, i, obstacles[i], d.position.x, 0.018, u);
@@ -845,7 +861,7 @@ vertex ParticleVertexOut particleVertex(
         float clampedHalfW = max(desiredHalfW, 1.0);
         widthCoverage = clamp(desiredHalfW / clampedHalfW, 0.45, 1.0);
         halfExtent = float2(clampedHalfW, streakLen * 0.5);
-        angle = atan2(p.velocity.x, -p.velocity.y);
+        angle = atan2(-p.velocity.x, p.velocity.y); // +y of the quad is the bright head, leading the fall
     } else if (mode == MODE_BLIZZARD) {
         // Energy-conserving velocity stretch eliminates temporal strobing at high blizzard speeds
         float speed = length(p.velocity);
@@ -1188,6 +1204,7 @@ struct ObstacleCapOut {
     float width;    // Ledge width in logical points
     float fullness;
     float kind;
+    float zOrder;
     uint mode;
 };
 
@@ -1225,15 +1242,18 @@ vertex ObstacleCapOut obstacleCapVertex(
     out.uv = uv;
     out.fullness = capFullness;
     out.kind = obs.kind;
+    out.zOrder = obs.zOrder;
     out.mode = u.weatherMode;
     return out;
 }
 
 fragment float4 obstacleCapFragment(
     ObstacleCapOut in [[stage_in]],
-    constant WeatherUniforms &u [[buffer(0)]]
+    constant WeatherUniforms &u [[buffer(0)]],
+    const device ObstacleRect *obstacles [[buffer(1)]]
 ) {
     if (in.fullness < 0.02 || in.mode == MODE_FIREFLIES) discard_fragment();
+    if (isCovered(in.position.xy, in.zOrder, obstacles, u.obstacleCount)) discard_fragment();
 
     if (in.mode == MODE_SAKURA || in.mode == MODE_AUTUMN) {
         float3 surface;
@@ -1352,14 +1372,14 @@ vertex DebrisVertexOut debrisVertex(
     float angle = d.rotation;
     float2 extent;
     if (d.trailStyle > 5.5) {
-        extent = float2(pxSize * 1.80);
+        extent = float2(pxSize * 3.20);
         angle = 0.0;
     } else if (d.trailStyle > 4.5) {
         float flip = 0.48 + 0.52 * abs(cos(u.time * 2.0 + d.colorVariant * 12.0));
-        extent = float2(pxSize * 1.60, pxSize * 1.30 * flip);
+        extent = float2(pxSize * 2.00, pxSize * 1.25 * flip);
     } else if (d.trailStyle > 3.5) {
         float flip = 0.45 + 0.55 * abs(cos(u.time * 2.4 + d.colorVariant * 14.0));
-        extent = float2(pxSize * 1.48, pxSize * 1.18 * flip);
+        extent = float2(pxSize * 1.75, pxSize * 1.12 * flip);
     } else if (d.trailStyle > 2.5) {
         extent = float2(max(pxSize * 0.58, 1.4), pxSize * 1.55);
         angle = atan2(d.velocity.x, max(d.velocity.y, 1.0)) * -0.5;
@@ -1368,6 +1388,8 @@ vertex DebrisVertexOut debrisVertex(
     } else if (d.trailStyle > 0.5) {
         float crystalBoost = (d.colorVariant < 0.62) ? 1.55 : 1.20;
         extent = float2(pxSize * crystalBoost);
+    } else if (u.weatherMode == MODE_SAKURA || u.weatherMode == MODE_AUTUMN) {
+        extent = float2(pxSize * 1.60, pxSize * 1.00);
     } else {
         // Slightly irregular organic snow clump aspect ratio
         extent = float2(pxSize * 1.12, pxSize * 0.88);
@@ -1399,35 +1421,22 @@ fragment float4 debrisFragment(
     if (in.trailStyle > 5.5) {
         float r = length(in.uv);
         float pulse = 0.55 + 0.45 * sin(in.twinklePhase * 0.55);
-        float core = crispStep(0.34, r);
-        float rim = crispStep(0.76, r) * 0.36;
+        float core = 1.0 - smoothstep(0.08, 0.20, r);
+        float halo = exp(-r * r * 9.0) * (1.0 - smoothstep(0.50, 1.0, r));
         float fadeIn = smoothstep(1.0, 0.82, in.lifeFrac);
         float fadeOut = smoothstep(0.0, 0.35, in.lifeFrac);
-        float a = clamp(max(core, rim), 0.0, 1.0) * pulse * fadeIn * fadeOut * 0.90 * comfortAlpha;
-        if (a < 0.008) discard_fragment();
-        float3 col = mix(float3(0.98, 0.88, 0.42), float3(0.66, 0.95, 0.58), smoothstep(0.55, 0.95, in.colorVariant));
-        col = mix(col, float3(1.0, 0.99, 0.92), core * 0.65);
-        col = applyComfortColor(col, u.eyeComfort, u.contrastSoftness);
-        return linearPremul(col, a);
+        float light = max(core, halo * 0.72) * pulse * fadeIn * fadeOut * 0.90 * comfortAlpha;
+        if (light < 0.004) discard_fragment();
+        float3 col = mix(float3(1.0, 0.82, 0.34), float3(0.60, 0.96, 0.56), smoothstep(0.55, 0.95, in.colorVariant));
+        col = applyComfortColor(mix(col, float3(1.0, 0.99, 0.90), core * 0.8), u.eyeComfort, u.contrastSoftness);
+        return float4(srgbToLinear(col * light), light * 0.5);
     }
 
     // 2. Mini autumn leaves gliding from the maple leaf cursor
     if (in.trailStyle > 4.5) {
-        float2 p = in.uv;
-        float widthProfile = max(0.05, 1.0 - p.y * p.y);
-        float lobe = 1.0 + 0.16 * sin(p.y * 7.5);
-        float dist = max(abs(p.x) / (widthProfile * 0.68 * lobe), abs(p.y));
-        float edge = crispStep(0.86, dist);
+        float edge = crispStep(0.98, leafDistance(in.uv));
         if (edge < 0.005) discard_fragment();
-        float vein = crispStep(0.04, abs(p.x));
-        float3 gold = float3(0.98, 0.76, 0.24);
-        float3 amber = float3(0.94, 0.46, 0.15);
-        float3 crimson = float3(0.78, 0.22, 0.16);
-        float3 col = (in.colorVariant < 0.5)
-            ? mix(gold, amber, in.colorVariant * 2.0)
-            : mix(amber, crimson, (in.colorVariant - 0.5) * 2.0);
-        col = mix(col, col * 0.74, vein * 0.35);
-        col = applyComfortColor(col, u.eyeComfort, u.contrastSoftness);
+        float3 col = applyComfortColor(leafColor(in.uv, in.colorVariant), u.eyeComfort, u.contrastSoftness);
         float fadeIn = smoothstep(1.0, 0.88, in.lifeFrac);
         float fadeOut = smoothstep(0.0, 0.32, in.lifeFrac);
         return linearPremul(col, edge * fadeIn * fadeOut * 0.90 * comfortAlpha);
@@ -1435,15 +1444,9 @@ fragment float4 debrisFragment(
 
     // 3. Cherry blossom petals fluttering from the sakura cursor
     if (in.trailStyle > 3.5) {
-        float2 p = in.uv;
-        p.x *= 1.16;
-        float notch = smoothstep(0.32, 0.95, p.y) * 0.22 * (1.0 - smoothstep(0.0, 0.30, abs(p.x)));
-        float d = length(float2(p.x, (p.y + 0.08) * 0.92)) + notch;
-        float edge = crispStep(0.84, d);
+        float edge = crispStep(0.94, petalDistance(in.uv));
         if (edge < 0.005) discard_fragment();
-        float innerShade = 1.0 - clamp(d / 0.84, 0.0, 1.0);
-        float3 col = mix(float3(0.98, 0.64, 0.78), float3(1.0, 0.93, 0.96), clamp(in.colorVariant * 0.50 + innerShade * 0.50, 0.0, 1.0));
-        col = applyComfortColor(col, u.eyeComfort, u.contrastSoftness);
+        float3 col = applyComfortColor(petalColor(in.uv, in.colorVariant), u.eyeComfort, u.contrastSoftness);
         float fadeIn = smoothstep(1.0, 0.88, in.lifeFrac);
         float fadeOut = smoothstep(0.0, 0.32, in.lifeFrac);
         return linearPremul(col, edge * fadeIn * fadeOut * 0.88 * comfortAlpha);
@@ -1530,6 +1533,10 @@ fragment float4 debrisFragment(
         sdf = (in.colorVariant < 0.30)
             ? sdSnowflakeCrystal(in.uv, in.colorVariant / 0.30)
             : sdSnowFluff(in.uv, in.colorVariant);
+    } else if (in.mode == MODE_SAKURA) {
+        sdf = petalDistance(in.uv) - 0.94;
+    } else if (in.mode == MODE_AUTUMN) {
+        sdf = leafDistance(in.uv) - 0.98;
     } else {
         sdf = sdSnowFluff(in.uv, in.colorVariant);
     }
@@ -1540,9 +1547,9 @@ fragment float4 debrisFragment(
 
     float3 col;
     if (in.mode == MODE_SAKURA) {
-        col = mix(float3(0.98, 0.68, 0.82), float3(1.0, 0.92, 0.96), in.colorVariant);
+        col = petalColor(in.uv, in.colorVariant);
     } else if (in.mode == MODE_AUTUMN) {
-        col = mix(float3(0.88, 0.38, 0.16), float3(0.98, 0.76, 0.24), in.colorVariant);
+        col = leafColor(in.uv, in.colorVariant);
     } else if (in.mode == MODE_RAIN || in.mode == MODE_STORM) {
         col = mix(float3(0.70, 0.86, 1.0), float3(0.92, 0.97, 1.0), in.colorVariant);
     } else {

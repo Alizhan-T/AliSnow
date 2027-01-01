@@ -11,7 +11,10 @@ struct ObstacleRect: Equatable, Sendable {
     /// Smooth presence weight (0..1) for fade-in/out without jumping
     var weight: Float = 1.0
     var capBins: UInt32 = 1
-    var padding3: Float = 0
+    /// Stacking position: smaller is closer to the viewer. Snow never shows through a window in front of it.
+    var zOrder: Float = 0
+
+    static let desktopZOrder: Float = 1000
 }
 
 struct TrackedObstacle: Equatable, Sendable {
@@ -135,6 +138,7 @@ struct ObstacleInterpolator: Sendable {
             }
 
             entries[idx].current.kind = entries[idx].target.kind
+            entries[idx].current.zOrder = entries[idx].target.zOrder
             let targetWeight: Float = entries[idx].active ? entries[idx].target.weight : 0.0
             let weightDiff = targetWeight - entries[idx].current.weight
             if abs(weightDiff) < 0.008 {
@@ -226,7 +230,7 @@ enum DockPanel {
         let scale = Float(display.backingScale)
         let bounds = SIMD4<Float>(Float(rect.minX - screen.minX), Float(rect.minY - screen.minY),
                                   Float(rect.width), Float(rect.height)) * scale
-        return TrackedObstacle(id: (1 << 62) | edge, rect: ObstacleRect(bounds: bounds, kind: kind))
+        return TrackedObstacle(id: (1 << 62) | edge, rect: ObstacleRect(bounds: bounds, kind: kind, zOrder: -1))
     }
 }
 
@@ -292,7 +296,8 @@ enum DesktopObstacleScanner {
                     scale: snapshot.backingScale,
                     isDesktopIcon: true
                 ) {
-                    results.append(TrackedObstacle(id: icon.id, rect: ObstacleRect(bounds: local, kind: 1.0, weight: 1.0)))
+                    results.append(TrackedObstacle(id: icon.id, rect: ObstacleRect(
+                        bounds: local, kind: 1.0, weight: 1.0, zOrder: ObstacleRect.desktopZOrder)))
                 }
             }
         }
@@ -300,23 +305,22 @@ enum DesktopObstacleScanner {
         if includeWindowTops {
             let windowItems = cachedWindows ?? scanWindows(ownProcessID: ownProcessID).windows
             var addedWindows = 0
-            // Windows arrive in front-to-back z-order; track frontmost frames so completely hidden
-            // background windows never inject phantom snow ledges or Reading Focus splits.
+            // Windows arrive in front-to-back z-order. A completely hidden window stays tracked with zero weight:
+            // it gets no ledge or Reading Focus, and is not mistaken for a window that was just closed.
             var occludingFrames: [CGRect] = []
             occludingFrames.reserveCapacity(min(windowItems.count, maxWindowsPerDisplay))
             for item in windowItems where results.count < maxObstacles && addedWindows < maxWindowsPerDisplay {
                 let clipped = item.rect.intersection(screenQuartzRect)
                 guard !clipped.isNull, clipped.width >= 24, clipped.height >= 20 else { continue }
-                if occludingFrames.contains(where: { $0.contains(clipped) }) {
-                    continue
-                }
-                occludingFrames.append(clipped)
+                let isHidden = occludingFrames.contains { $0.contains(clipped) }
+                if !isHidden { occludingFrames.append(clipped) }
                 if let local = convertQuartzRectToMetalPixels(
                     quartzRect: item.rect,
                     screenQuartzRect: screenQuartzRect,
                     scale: snapshot.backingScale
                 ) {
-                    results.append(TrackedObstacle(id: item.windowID, rect: ObstacleRect(bounds: local, kind: 0.0, weight: 1.0)))
+                    results.append(TrackedObstacle(id: item.windowID, rect: ObstacleRect(
+                        bounds: local, kind: 0.0, weight: isHidden ? 0 : 1, zOrder: Float(addedWindows))))
                     addedWindows += 1
                 }
             }
