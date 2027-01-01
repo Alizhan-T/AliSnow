@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- Snow on a window or folder no longer shows through other windows in front of it, and nothing lands on covered edges.
+- Switching Spaces or bringing a window to the front no longer sets off avalanches from every covered window.
+- Snow falls right after a window is closed or minimized with the mouse instead of hanging in the air for up to 2.5 seconds.
+- Storm streaks were drawn upside down; the bright head now leads the fall.
+- A light left wind in Blizzard no longer blows to the right.
+- Petals and leaves from the cursor and avalanches use the new shapes instead of round blobs.
+- The Cursor Icon button no longer looks active in weather where nothing is shown.
+- Fixed Auto-Comfort never reacting to low screen brightness on Apple silicon.
+- Reduce Motion now always calms the animation and disables lightning, even with Auto-Comfort off.
+- Fixed animation losing precision and eventually freezing after days of continuous running.
+- Weather changes and the on/off switch fade smoothly: particles thin out one by one, drifts sink, and the next weather gathers in. Lock, sleep and fullscreen still hide the overlay at once.
+- Sakura and Autumn pile up as individual overlapping petals and leaves on the bottom edge, windows and folders, and falling ones share the same shapes.
+- Fireflies have a soft halo and a natural rhythm: they light up, fade and dart to a new spot in the dark.
 - Adaptive Frame Rate: after 3 seconds without cursor or window movement, a display drops to 20 FPS (30 FPS in Blizzard, Rain and Storm) and returns to the target rate on movement. Turn it off in Settings → Performance.
 - Debris and the cursor trail simulate and draw only the slots in use instead of all 2048 on every frame.
 - A sparkling ice-crystal snowflake floats after the cursor in Snow and Blizzard modes: it spins, leans into its motion, flashes when it catches the light, twinkles at the tips and sheds a little snow dust when flying fast. Toggle it in Settings → **Snowflake Follows Cursor**.

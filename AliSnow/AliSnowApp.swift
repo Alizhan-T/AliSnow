@@ -41,6 +41,9 @@ final class SnowOverlayManager: ObservableObject {
     private var scanRequestedWhileBusy = false
     private var dragInProgress = false
     private var lastDragDispatchTime: CFTimeInterval = 0
+    private var clickScanScheduled = false
+    /// Windows vanish from the list when the Space changes. That is not a closed window, so no avalanche.
+    private var avalanchesMutedUntil: TimeInterval = -.infinity
     private var cachedFinderIcons: [DesktopIcon] = []
     private var lastFinderScanDate: Date = .distantPast
     private var dockApp: NSRunningApplication?
@@ -269,6 +272,12 @@ final class SnowOverlayManager: ObservableObject {
             NSWorkspace.didUnhideApplicationNotification,
             NSWorkspace.activeSpaceDidChangeNotification
         ]
+        workspaceNC.publisher(for: NSWorkspace.activeSpaceDidChangeNotification)
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in
+                self?.avalanchesMutedUntil = ProcessInfo.processInfo.systemUptime + 1.5
+            }
+            .store(in: &cancellables)
         for name in windowChangeEvents {
             workspaceNC.publisher(for: name)
                 .receive(on: RunLoop.main)
@@ -356,7 +365,10 @@ final class SnowOverlayManager: ObservableObject {
             Task { @MainActor [weak self] in
                 guard let self, self.hasAnyRenderingDisplay, self.needsObstacleScan else { return }
                 if isMouseUp {
-                    guard self.dragInProgress else { return }
+                    guard self.dragInProgress else {
+                        self.scheduleScanAfterClick()
+                        return
+                    }
                     self.dragInProgress = false
                     if self.settings.desktopFoldersEnabled && NSWorkspace.shared.frontmostApplication?.bundleIdentifier == "com.apple.finder" {
                         self.lastFinderScanDate = .distantPast
@@ -367,6 +379,20 @@ final class SnowOverlayManager: ObservableObject {
                 self.dragInProgress = true
                 guard now - self.lastDragDispatchTime >= 0.10 else { return }
                 self.lastDragDispatchTime = now
+                self.triggerObstacleScanNow()
+            }
+        }
+    }
+
+    /// A click may have closed or minimized a window. Look once its animation is over instead of
+    /// leaving the snow hanging in the air until the next periodic scan.
+    private func scheduleScanAfterClick() {
+        guard !clickScanScheduled else { return }
+        clickScanScheduled = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
+            guard let self else { return }
+            self.clickScanScheduled = false
+            if self.hasAnyRenderingDisplay && self.needsObstacleScan {
                 self.triggerObstacleScanNow()
             }
         }
@@ -616,7 +642,7 @@ final class SnowOverlayManager: ObservableObject {
             }
 
             let renderer = overlay.renderer
-            renderer.weatherMode = settings.weatherMode
+            renderer.requestWeatherMode(settings.weatherMode)
             renderer.cursorInteractionEnabled = settings.cursorInteraction
             renderer.windowTopsEnabled = settings.windowTopsEnabled
             renderer.accumulationEnabled = settings.accumulationEnabled
@@ -634,6 +660,8 @@ final class SnowOverlayManager: ObservableObject {
             renderer.windStrength = Float(settings.windStrength)
             renderer.adaptiveFrameRateEnabled = settings.adaptiveFrameRateEnabled
             renderer.updateTargetFPS(settings.targetFPS, autoThrottleLowPower: settings.autoThrottleLowPower)
+            // Only the user's own switch fades out. Lock, sleep and fullscreen must hide the overlay at once.
+            renderer.fadesOutWhenStopped = !settings.isActive
             renderer.isSnowing = shouldRender
 
             if OverlayActivityPolicy.shouldOrderOutImmediately(
@@ -681,7 +709,9 @@ final class SnowOverlayManager: ObservableObject {
             && settings.weatherMode.supportsAccumulation
         let needsReadingFocusScan = settings.readingFocusEnabled
         let includeFolders = needsAccumulationScan && settings.desktopFoldersEnabled
-        let includeWindows = (needsAccumulationScan && settings.windowTopsEnabled) || needsReadingFocusScan
+        // Folders need the window list too: windows in front of them must hide their snow.
+        let includeWindows = (needsAccumulationScan && (settings.windowTopsEnabled || settings.desktopFoldersEnabled))
+            || needsReadingFocusScan
         let primaryHeight = NSScreen.screens.first?.frame.height ?? 900
         let ownPID = ProcessInfo.processInfo.processIdentifier
         if needsAccumulationScan && (dockApp == nil || dockApp?.isTerminated == true) {
@@ -784,13 +814,15 @@ final class SnowOverlayManager: ObservableObject {
                 let canAccumulate = self.settings.accumulationEnabled && self.settings.weatherMode.supportsAccumulation
                 guard needsAccumulationScan == canAccumulate,
                       includeFolders == (canAccumulate && self.settings.desktopFoldersEnabled),
-                      includeWindows == ((canAccumulate && self.settings.windowTopsEnabled) || self.settings.readingFocusEnabled)
+                      includeWindows == ((canAccumulate && (self.settings.windowTopsEnabled || self.settings.desktopFoldersEnabled))
+                        || self.settings.readingFocusEnabled)
                 else { return }
 
+                let muted = ProcessInfo.processInfo.systemUptime < self.avalanchesMutedUntil
                 var total = 0
                 for (displayID, rects) in scanned {
-                    self.overlaysByDisplay[displayID]?.renderer.updateObstacles(rects)
-                    total += rects.count
+                    self.overlaysByDisplay[displayID]?.renderer.updateObstacles(rects, avalanches: !muted)
+                    total += rects.filter { $0.rect.weight > 0 }.count
                 }
                 if self.trackedObstacleCount != total {
                     self.trackedObstacleCount = total

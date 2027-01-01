@@ -41,7 +41,7 @@
 | **Storm** | Heavy downpour with wind gusts, intense splashes, and comfort-aware atmospheric lightning edge flashes. |
 | **Sakura** | Tumbling cherry blossom petals with 3D flutter oscillation and soft pink fallen petal carpets. |
 | **Autumn** | Warm gold, amber, and crimson falling leaves gliding gently onto ledges and the bottom edge. |
-| **Fireflies** | Serene night atmosphere with pulsing warm-gold and mint bokeh orbs swirling around your cursor. |
+| **Fireflies** | Serene night atmosphere with softly glowing warm-gold and mint fireflies that blink, fade and dart around your cursor. |
 
 ---
 

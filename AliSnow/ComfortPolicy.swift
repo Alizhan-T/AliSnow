@@ -53,19 +53,20 @@ enum ComfortPolicy {
                 reasons.append("Low Brightness")
             }
 
-            if environment.reduceMotion {
-                motionScale = min(motionScale, 0.42)
-                intensityMultiplier *= 0.65
-                contrastSoftness = max(contrastSoftness, 0.30)
-                allowLightning = false
-                reasons.append("Reduce Motion")
-            }
-
             if environment.lowPowerMode {
                 intensityMultiplier *= 0.78
                 eyeComfort = max(eyeComfort, 0.40)
                 reasons.append("Low Power")
             }
+        }
+
+        // An accessibility setting of the system, so it applies even when Auto-Comfort is off.
+        if environment.reduceMotion {
+            motionScale = min(motionScale, 0.42)
+            intensityMultiplier *= 0.65
+            contrastSoftness = max(contrastSoftness, 0.30)
+            allowLightning = false
+            if autoComfortEnabled { reasons.append("Reduce Motion") }
         }
 
         return EffectiveComfortState(
@@ -78,8 +79,36 @@ enum ComfortPolicy {
         )
     }
 
-    /// Reads display brightness via public IOKit graphics API if available (returns nil on unsupported displays).
+    private typealias BrightnessGetter = @convention(c) @Sendable (CGDirectDisplayID, UnsafeMutablePointer<Float>) -> Int32
+
+    /// Apple silicon has no `IODisplayConnect` service, and macOS offers no public replacement.
+    /// Looked up at run time, so a system without this framework simply reports no brightness.
+    private static let displayServicesBrightness: BrightnessGetter? = {
+        let path = "/System/Library/PrivateFrameworks/DisplayServices.framework/DisplayServices"
+        guard let handle = dlopen(path, RTLD_LAZY), let symbol = dlsym(handle, "DisplayServicesGetBrightness") else { return nil }
+        return unsafeBitCast(symbol, to: BrightnessGetter.self)
+    }()
+
+    private static func builtInDisplayID() -> CGDirectDisplayID? {
+        var displays = [CGDirectDisplayID](repeating: 0, count: 16)
+        var count: UInt32 = 0
+        guard CGGetOnlineDisplayList(UInt32(displays.count), &displays, &count) == .success else { return nil }
+        return displays.prefix(Int(count)).first { CGDisplayIsBuiltin($0) != 0 }
+    }
+
+    /// Returns nil when no display reports its brightness.
     static func currentDisplayBrightness() -> Double? {
+        if let read = displayServicesBrightness {
+            var level: Float = -1
+            if read(builtInDisplayID() ?? CGMainDisplayID(), &level) == 0, (0...1).contains(level) {
+                return Double(level)
+            }
+        }
+        return legacyDisplayBrightness()
+    }
+
+    /// Public IOKit route, which works on Intel Macs.
+    private static func legacyDisplayBrightness() -> Double? {
         var iterator: io_iterator_t = 0
         guard IOServiceGetMatchingServices(kIOMainPortDefault, IOServiceMatching("IODisplayConnect"), &iterator) == KERN_SUCCESS else {
             return nil
@@ -111,6 +140,60 @@ enum ComfortPolicy {
             reduceMotion: NSWorkspace.shared.accessibilityDisplayShouldReduceMotion,
             lowPowerMode: ProcessInfo.processInfo.isLowPowerModeEnabled
         )
+    }
+}
+
+/// Fades the whole scene in and out so weather changes and the on/off switch never cut in a single frame.
+struct WeatherTransition: Equatable, Sendable {
+    static let enterSeconds: Float = 1.4
+    static let switchSeconds: Float = 0.5
+    static let stopSeconds: Float = 0.9
+
+    /// 0 = nothing visible, 1 = full scene.
+    private(set) var presence: Float = 0
+    private(set) var isLeaving = false
+    private var leaveSeconds: Float = WeatherTransition.stopSeconds
+
+    var isRunning: Bool { isLeaving ? presence > 0 : presence < 1 }
+
+    mutating func enter() {
+        isLeaving = false
+    }
+
+    mutating func leave(over seconds: Float) {
+        isLeaving = true
+        leaveSeconds = max(seconds, 0.01)
+    }
+
+    mutating func restart() {
+        presence = 0
+        isLeaving = false
+    }
+
+    mutating func step(deltaTime: Float) {
+        if isLeaving {
+            presence = max(0, presence - deltaTime / leaveSeconds)
+        } else {
+            presence = min(1, presence + deltaTime / Self.enterSeconds)
+        }
+    }
+}
+
+/// Scene time for animation. Kept in double precision because the app runs for days: a 32-bit sum
+/// loses whole frames after about a week and freezes every animation driven by it.
+struct SceneClock: Sendable {
+    /// Keeps the value handed to the shaders small enough for smooth 32-bit math.
+    static let shaderPeriod: Double = 60 * 60
+
+    private(set) var elapsed: Double = 0
+    var shaderTime: Float { Float(elapsed.truncatingRemainder(dividingBy: Self.shaderPeriod)) }
+
+    init(elapsed: Double = 0) {
+        self.elapsed = elapsed
+    }
+
+    mutating func advance(by deltaTime: Float) {
+        elapsed += Double(deltaTime)
     }
 }
 
