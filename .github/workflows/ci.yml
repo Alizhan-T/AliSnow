@@ -27,6 +27,21 @@ jobs:
       - name: Unit, UI and performance tests
         run: |
           xcodebuild -project AliSnow.xcodeproj -scheme AliSnow -destination 'platform=macOS' -derivedDataPath build/CI -parallel-testing-enabled NO -enableCodeCoverage YES -resultBundlePath build/Tests.xcresult test
+      - name: Print previews
+        if: always()
+        run: |
+          xcrun xcresulttool export attachments --path build/Tests.xcresult --output-path build/att
+          cd build/att
+          python3 - <<'P'
+          import json,base64,subprocess
+          for t in json.load(open('manifest.json')):
+              for a in t['attachments']:
+                  n=a['suggestedHumanReadableName']
+                  if 'presence' in n and '-0.0' not in n:
+                      subprocess.run(['sips','-s','format','png',a['exportedFileName'],'--out','o.png'],capture_output=True)
+                      d=base64.b64encode(open(a['exportedFileName'],'rb').read()).decode()
+                      for i in range(0,len(d),3000): print('IMG|'+n+'|'+d[i:i+3000])
+          P
       - uses: actions/upload-artifact@v4
         if: always()
         with:
