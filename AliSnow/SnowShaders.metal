@@ -1012,21 +1012,21 @@ fragment float4 particleFragment(
 
     // 5. Fireflies — small hot body inside a soft halo that reaches exactly zero at the quad edge
     float glow = in.flutterPhase;
-    float core = 1.0 - smoothstep(0.07, 0.17, r);
-    // The sRGB target lifts faint alpha, so the falloff is steeper here than it looks on screen.
-    float halo = exp(-r * r * 11.0) * (1.0 - smoothstep(0.45, 1.0, r));
+    float core = 1.0 - smoothstep(0.05, 0.15, r);
+    float halo = exp(-r * r * 9.0) * (1.0 - smoothstep(0.50, 1.0, r));
     // The body stays faintly visible in the dark phase so a firefly never pops out of existence.
-    float shape = max(core * mix(0.16, 1.0, glow), halo * 0.42 * glow);
+    float light = max(core * mix(0.10, 1.0, glow), halo * 0.55 * glow);
+    light *= mix(0.60, 1.0, in.depth) * combinedFade;
+    if (light < 0.002) discard_fragment();
     // One 8-bit step of dither hides banding in the faint outer halo.
-    shape += (hash11(dot(in.position.xy, float2(12.9898, 78.233))) - 0.5) / 160.0 * step(r, 0.95);
-    if (shape < 0.006) discard_fragment();
-    float3 warmGold = float3(0.98, 0.88, 0.44);
-    float3 softMint = float3(0.66, 0.94, 0.58);
+    light = max(light + (hash11(dot(in.position.xy, float2(0.129898, 0.78233))) - 0.5) / 255.0, 0.0);
+    float3 warmGold = float3(1.0, 0.82, 0.34);
+    float3 softMint = float3(0.60, 0.96, 0.56);
     float3 col = mix(warmGold, softMint, smoothstep(0.68, 1.0, in.colorVariant));
-    col = mix(col, float3(1.0, 0.99, 0.92), core * glow * 0.8);
+    col = mix(col, float3(1.0, 0.99, 0.90), core * glow * 0.85);
     col = applyComfortColor(col, u.eyeComfort, u.contrastSoftness);
-    float a = clamp(shape * mix(0.55, 0.95, in.depth) * combinedFade, 0.0, 1.0);
-    return linearPremul(col, a);
+    // Scale the light before the sRGB conversion. Scaling linear light would flatten the halo into a disc.
+    return float4(srgbToLinear(col * light), light * 0.75);
 }
 
 // MARK: - Fallen Petals & Leaves
