@@ -727,7 +727,7 @@ final class RegressionTests: XCTestCase {
         guard let device = MTLCreateSystemDefaultDevice() else { throw XCTSkip("Metal device unavailable") }
         let library = try shaderLibrary(on: device)
         let queue = try XCTUnwrap(device.makeCommandQueue())
-        for mode in [WeatherMode.snow, .sakura, .autumn, .fireflies] {
+        for mode in [WeatherMode.snow, .storm, .sakura, .autumn, .fireflies] {
             let full = try renderScene(mode: mode, presence: 1, device: device, library: library, queue: queue)
             if mode != .fireflies {
                 let covered = try renderScene(
@@ -756,7 +756,7 @@ final class RegressionTests: XCTestCase {
         let particles = (0..<count).map { i -> WeatherParticle in
             let depth = 0.18 + noise(i * 5 + 1) * 0.82
             return WeatherParticle(
-                position: SIMD2(noise(i * 5 + 2) * Float(width), noise(i * 5 + 3) * Float(height)), velocity: SIMD2(0, 100),
+                position: SIMD2(noise(i * 5 + 2) * Float(width), noise(i * 5 + 3) * Float(height)), velocity: SIMD2(mode == .storm ? 600 : 0, mode == .storm ? 1500 : 100),
                 size: 1.6 + depth * 3.4, depth: depth, phase: noise(i * 5 + 4) * 6.28, alpha: 0.35 + depth * 0.6,
                 rotation: noise(i * 5 + 5) * 6.28, spinSpeed: 0, colorVariant: noise(i * 7 + 9), splashTimer: 0
             )
