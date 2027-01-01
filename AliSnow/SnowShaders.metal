@@ -1015,7 +1015,7 @@ fragment float4 particleFragment(
     float core = 1.0 - smoothstep(0.05, 0.15, r);
     float halo = exp(-r * r * 9.0) * (1.0 - smoothstep(0.50, 1.0, r));
     // The body stays faintly visible in the dark phase so a firefly never pops out of existence.
-    float light = max(core * mix(0.10, 1.0, glow), halo * 0.55 * glow);
+    float light = max(core * mix(0.10, 1.0, glow), halo * 0.72 * glow);
     light *= mix(0.60, 1.0, in.depth) * combinedFade;
     if (light < 0.002) discard_fragment();
     // One 8-bit step of dither hides banding in the faint outer halo.
@@ -1026,7 +1026,7 @@ fragment float4 particleFragment(
     col = mix(col, float3(1.0, 0.99, 0.90), core * glow * 0.85);
     col = applyComfortColor(col, u.eyeComfort, u.contrastSoftness);
     // Scale the light before the sRGB conversion. Scaling linear light would flatten the halo into a disc.
-    return float4(srgbToLinear(col * light), light * 0.75);
+    return float4(srgbToLinear(col * light), light * 0.5);
 }
 
 // MARK: - Fallen Petals & Leaves
