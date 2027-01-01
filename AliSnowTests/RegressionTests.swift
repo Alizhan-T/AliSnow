@@ -759,7 +759,16 @@ final class RegressionTests: XCTestCase {
         var pixels = [UInt8](repeating: 0, count: width * height * 4)
         texture.getBytes(&pixels, bytesPerRow: width * 4, from: MTLRegionMake2D(0, 0, width, height), mipmapLevel: 0)
         var alpha = 0
-        for index in stride(from: 3, to: pixels.count, by: 4) { alpha += Int(pixels[index]) }
+        let backdrop = [40, 26, 22] // BGR night blue
+        for index in stride(from: 0, to: pixels.count, by: 4) {
+            let coverage = Int(pixels[index + 3])
+            alpha += coverage
+            // Flatten the way the window compositor does, so the attachment shows what the user sees.
+            for channel in 0..<3 {
+                pixels[index + channel] = UInt8(min(255, Int(pixels[index + channel]) + backdrop[channel] * (255 - coverage) / 255))
+            }
+            pixels[index + 3] = 255
+        }
 
         let bitmapInfo = CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
         let space = try XCTUnwrap(CGColorSpace(name: CGColorSpace.sRGB))

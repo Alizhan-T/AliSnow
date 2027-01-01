@@ -120,6 +120,36 @@ static inline float particlePresence(uint id, float presence) {
     return smoothstep(start, start + 0.35, presence);
 }
 
+// Shared silhouettes, so falling petals and leaves match the ones lying in piles.
+// `p` spans -1...1 with +x toward the tip. The outline is where the result equals 1.
+static inline float petalDistance(float2 p) {
+    float taper = mix(0.50, 1.0, smoothstep(-1.0, 0.30, p.x));
+    float notch = smoothstep(0.50, 1.0, p.x) * 0.30 * (1.0 - smoothstep(0.0, 0.34, abs(p.y)));
+    return length(float2(p.x, p.y / taper)) + notch;
+}
+
+static inline float3 petalColor(float2 p, float variant) {
+    float pale = clamp(variant * 0.50 + (p.x * 0.5 + 0.5) * 0.55, 0.0, 1.0);
+    return mix(float3(0.96, 0.58, 0.74), float3(1.0, 0.91, 0.95), pale);
+}
+
+static inline float leafDistance(float2 p) {
+    float x = (p.x - 0.14) / 0.84;
+    float halfWidth = (1.0 - x * x) * (0.88 + 0.12 * sin(x * 9.0));
+    float blade = abs(p.y) - halfWidth;
+    float stem = max(abs(p.y) - 0.07, abs(p.x + 0.70) - 0.28);
+    return 1.0 + min(blade, stem);
+}
+
+static inline float3 leafColor(float2 p, float variant) {
+    float3 gold = float3(0.96, 0.74, 0.24), amber = float3(0.92, 0.46, 0.16), crimson = float3(0.76, 0.22, 0.18);
+    float3 col = variant < 0.5 ? mix(gold, amber, variant * 2.0) : mix(amber, crimson, variant * 2.0 - 1.0);
+    float rib = 1.0 - smoothstep(0.03, 0.12, abs(p.y));
+    // Side veins sweep toward the tip.
+    float side = smoothstep(0.80, 1.0, cos((p.x - abs(p.y) * 0.7) * 15.0)) * (1.0 - smoothstep(0.3, 0.9, abs(p.y)));
+    return col * (1.0 - 0.24 * max(rib, side * 0.5));
+}
+
 /// One firefly blink cycle: quick rise, slow fade, then a dark rest. Returns 0..1.
 static inline float fireflyGlow(float time, float phase, float variant, float motionScale) {
     float period = mix(3.2, 6.4, fract(variant * 7.13));
@@ -828,10 +858,10 @@ vertex ParticleVertexOut particleVertex(
         angle = atan2(p.velocity.x, -p.velocity.y);
     } else if (mode == MODE_SAKURA) {
         float flip = 0.42 + 0.58 * abs(cos(u.time * 2.1 + p.phase));
-        halfExtent = float2(max(pxSize * 1.7, 2.0), max(pxSize * 1.3 * flip, 1.5));
+        halfExtent = float2(max(pxSize * 2.0, 2.2), max(pxSize * 1.3 * flip, 1.5));
     } else if (mode == MODE_AUTUMN) {
         float flip = 0.45 + 0.55 * abs(cos(u.time * 1.65 + p.phase));
-        halfExtent = float2(max(pxSize * 2.05, 2.4), max(pxSize * 1.65 * flip, 1.8));
+        halfExtent = float2(max(pxSize * 2.5, 2.8), max(pxSize * 1.55 * flip, 1.8));
     } else if (mode == MODE_FIREFLIES) {
         // The quad holds the soft halo; the bright body fills only its center.
         halfExtent = float2(max(pxSize * mix(3.6, 6.2, hash11(p.colorVariant * 91.7)), 5.0));
@@ -964,54 +994,29 @@ fragment float4 particleFragment(
         return linearPremul(col, a);
     }
 
-    // 3. Sakura Cherry Blossom Petals — crisp 1px edge silhouette
+    // 3. Sakura petals
     if (in.mode == MODE_SAKURA) {
-        float2 p = uv;
-        p.x *= 1.16;
-        float notch = smoothstep(0.32, 0.95, p.y) * 0.22 * (1.0 - smoothstep(0.0, 0.30, abs(p.x)));
-        float d = length(float2(p.x, (p.y + 0.08) * 0.92)) + notch;
-        float edge = crispStep(0.84, d);
+        float edge = crispStep(0.94, petalDistance(uv));
         if (edge < 0.005) discard_fragment();
-        float innerShade = 1.0 - clamp(d / 0.84, 0.0, 1.0);
-        float3 palePink = float3(1.0, 0.92, 0.95);
-        float3 deepBlush = float3(0.98, 0.66, 0.79);
-        float3 col = mix(deepBlush, palePink, clamp(in.colorVariant * 0.52 + innerShade * 0.48, 0.0, 1.0));
-        col = applyComfortColor(col, u.eyeComfort, u.contrastSoftness);
-        float a = edge * mix(0.58, 0.90, in.depth) * combinedFade;
-        return linearPremul(col, a);
+        float3 col = applyComfortColor(petalColor(uv, in.colorVariant), u.eyeComfort, u.contrastSoftness);
+        return linearPremul(col, edge * mix(0.58, 0.90, in.depth) * combinedFade);
     }
 
-    // 4. Autumn Leaves — crisp 1px edge with crisp central vein
+    // 4. Autumn leaves
     if (in.mode == MODE_AUTUMN) {
-        float2 p = uv;
-        float widthProfile = max(0.05, 1.0 - p.y * p.y);
-        float lobe = 1.0 + 0.16 * sin(p.y * 7.5);
-        float normX = abs(p.x) / (widthProfile * 0.68 * lobe);
-        float dist = max(normX, abs(p.y));
-        float edge = crispStep(0.88, dist);
+        float edge = crispStep(0.98, leafDistance(uv));
         if (edge < 0.005) discard_fragment();
-
-        float vein = crispStep(0.035, abs(p.x));
-
-        float3 gold = float3(0.96, 0.74, 0.24);
-        float3 amber = float3(0.92, 0.46, 0.16);
-        float3 crimson = float3(0.76, 0.22, 0.18);
-        float3 col = (in.colorVariant < 0.5)
-            ? mix(gold, amber, in.colorVariant * 2.0)
-            : mix(amber, crimson, (in.colorVariant - 0.5) * 2.0);
-        col = mix(col, col * 0.74, vein * 0.35);
-        col = applyComfortColor(col, u.eyeComfort, u.contrastSoftness);
-
-        float a = edge * mix(0.62, 0.92, in.depth) * combinedFade;
-        return linearPremul(col, a);
+        float3 col = applyComfortColor(leafColor(uv, in.colorVariant), u.eyeComfort, u.contrastSoftness);
+        return linearPremul(col, edge * mix(0.62, 0.92, in.depth) * combinedFade);
     }
 
     // 5. Fireflies — small hot body inside a soft halo that reaches exactly zero at the quad edge
     float glow = in.flutterPhase;
     float core = 1.0 - smoothstep(0.07, 0.17, r);
-    float halo = exp(-r * r * 7.0) * (1.0 - smoothstep(0.55, 1.0, r));
+    // The sRGB target lifts faint alpha, so the falloff is steeper here than it looks on screen.
+    float halo = exp(-r * r * 11.0) * (1.0 - smoothstep(0.45, 1.0, r));
     // The body stays faintly visible in the dark phase so a firefly never pops out of existence.
-    float shape = max(core * mix(0.16, 1.0, glow), halo * 0.55 * glow);
+    float shape = max(core * mix(0.16, 1.0, glow), halo * 0.42 * glow);
     // One 8-bit step of dither hides banding in the faint outer halo.
     shape += (hash11(dot(in.position.xy, float2(12.9898, 78.233))) - 0.5) / 160.0 * step(r, 0.95);
     if (shape < 0.006) discard_fragment();
@@ -1044,7 +1049,7 @@ static inline float4 litterPile(float2 pt, float3 surface, uint mode, float scal
 
             float2 center = (id + 0.5 + (float2(r0, r1) - 0.5) * float2(0.7, 0.6)) * LITTER_CELL;
             float depth = surface[column + 1] - center.y - r2 * 2.6;
-            float grow = smoothstep(-0.5, 2.2, depth);
+            float grow = smoothstep(-0.5, 2.2, depth) * smoothstep(0.1, 1.2, surface[column + 1]);
             if (grow <= 0.0) continue;
 
             float angle = (r1 - 0.5) * 2.4 + (r0 > 0.5 ? 3.14159265 : 0.0);
@@ -1052,27 +1057,15 @@ static inline float4 litterPile(float2 pt, float3 surface, uint mode, float scal
             float2 q = pt - center;
             q = float2(q.x * c + q.y * sn, -q.x * sn + q.y * c);
 
-            float3 col;
-            float d;
-            float2 halfSize;
-            if (mode == MODE_SAKURA) {
-                halfSize = float2(5.6, 3.4) * mix(0.85, 1.12, r2) * grow;
-                float2 p = q / halfSize;
-                float notch = smoothstep(0.45, 1.0, p.x) * 0.26 * (1.0 - smoothstep(0.0, 0.34, abs(p.y)));
-                d = length(p) + notch;
-                col = mix(float3(0.97, 0.66, 0.79), float3(1.0, 0.91, 0.95), clamp(r0 * 0.6 + 0.4 * (p.x * 0.5 + 0.5), 0.0, 1.0));
-            } else {
-                halfSize = float2(6.2, 3.3) * mix(0.85, 1.15, r2) * grow;
-                float2 p = q / halfSize;
-                float profile = max(0.05, 1.0 - p.x * p.x) * (1.0 + 0.14 * sin(p.x * 8.0));
-                d = max(abs(p.y) / profile, abs(p.x));
-                float3 gold = float3(0.96, 0.74, 0.24), amber = float3(0.92, 0.46, 0.16), crimson = float3(0.76, 0.22, 0.18);
-                col = r0 < 0.5 ? mix(gold, amber, r0 * 2.0) : mix(amber, crimson, r0 * 2.0 - 1.0);
-                col *= 1.0 - 0.22 * (1.0 - smoothstep(0.04, 0.16, abs(p.y)));
-            }
+            // Petals fade in at a readable size instead of starting as specks.
+            bool petal = mode == MODE_SAKURA;
+            float2 halfSize = (petal ? float2(5.8, 3.4) : float2(6.8, 3.4)) * mix(0.85, 1.14, r2) * (0.6 + 0.4 * grow);
+            float2 p = q / halfSize;
+            float d = petal ? petalDistance(p) : leafDistance(p);
+            float3 col = petal ? petalColor(p, r0) : leafColor(p, r0);
 
             // Cell-local coordinates jump between cells, so edges use a known pixel size instead of fwidth.
-            float mask = clamp((1.0 - d) * min(halfSize.x, halfSize.y) * scale + 0.5, 0.0, 1.0);
+            float mask = clamp((1.0 - d) * min(halfSize.x, halfSize.y) * scale + 0.5, 0.0, 1.0) * grow;
             float rim = smoothstep(0.55, 1.0, d);
             float buried = 1.0 - exp(-max(depth - 2.0, 0.0) / 7.0);
             col *= (1.0 - 0.13 * rim) * (1.0 - 0.34 * buried);
@@ -1246,7 +1239,8 @@ fragment float4 obstacleCapFragment(
         float3 surface;
         for (int i = 0; i < 3; i++) {
             float x = (floor(in.local.x / LITTER_CELL.x) + float(i) - 0.5) * LITTER_CELL.x / max(in.width, 1.0);
-            surface[i] = pow(max(sin(clamp(x, 0.0, 1.0) * 3.14159265), 0.0), 0.52)
+            float inset = step(5.0 / max(in.width, 1.0), min(x, 1.0 - x)); // keep petals off the cut ends
+            surface[i] = inset * pow(max(sin(clamp(x, 0.0, 1.0) * 3.14159265), 0.0), 0.52)
                 * (in.kind > 0.5 ? 16.0 : 14.0) * min(in.fullness, 1.0);
         }
         float4 pile = litterPile(in.local, surface, in.mode, max(u.backingScale, 1.0));
