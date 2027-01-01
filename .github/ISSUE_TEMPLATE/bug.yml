@@ -3,7 +3,7 @@ description: Report an unexpected result in AliSnow.
 body:
   - type: input
     id: version
-    attributes: {label: AliSnow version and installation method, placeholder: "1.3.2, GitHub DMG"}
+    attributes: {label: AliSnow version and installation method, placeholder: "1.4.0, GitHub DMG"}
     validations: {required: true}
   - type: input
     id: macos
