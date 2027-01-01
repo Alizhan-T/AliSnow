@@ -1,3 +1,4 @@
+import AppKit
 import Metal
 import simd
 import XCTest
@@ -633,6 +634,146 @@ final class RegressionTests: XCTestCase {
         XCTAssertEqual(slots.usedCount, 4)
         slots.removeAll()
         XCTAssertEqual(slots.usedCount, 0)
+    }
+
+    func testWeatherTransitionLeavesAndArrives() {
+        var transition = WeatherTransition()
+        XCTAssertEqual(transition.presence, 0)
+        for _ in 0..<60 { transition.step(deltaTime: 1.0 / 30) }
+        XCTAssertEqual(transition.presence, 1)
+        XCTAssertFalse(transition.isRunning)
+
+        transition.leave(over: WeatherTransition.switchSeconds)
+        transition.step(deltaTime: 0.25)
+        XCTAssertEqual(transition.presence, 0.5, accuracy: 0.001)
+        transition.enter()
+        transition.step(deltaTime: 0.1)
+        XCTAssertGreaterThan(transition.presence, 0.5, "Turning back continues from the current fade")
+        transition.leave(over: WeatherTransition.stopSeconds)
+        for _ in 0..<60 { transition.step(deltaTime: 1.0 / 30) }
+        XCTAssertEqual(transition.presence, 0)
+        XCTAssertFalse(transition.isRunning)
+    }
+
+    /// Renders real shader output off screen, attaches it to the test report and checks what must be visible.
+    func testWeatherScenesRenderAndDisappearWithPresence() throws {
+        guard let device = MTLCreateSystemDefaultDevice() else { throw XCTSkip("Metal device unavailable") }
+        let library = try shaderLibrary(on: device)
+        let queue = try XCTUnwrap(device.makeCommandQueue())
+        for mode in [WeatherMode.snow, .sakura, .autumn, .fireflies] {
+            let full = try renderScene(mode: mode, presence: 1, device: device, library: library, queue: queue)
+            let half = try renderScene(mode: mode, presence: 0.5, device: device, library: library, queue: queue)
+            let hidden = try renderScene(mode: mode, presence: 0, device: device, library: library, queue: queue)
+            XCTAssertGreaterThan(full, 1000, "\(mode) draws nothing")
+            XCTAssertLessThan(half, full, "\(mode) does not thin out")
+            XCTAssertGreaterThan(half, 0)
+            XCTAssertEqual(hidden, 0, "\(mode) is still visible after leaving")
+        }
+    }
+
+    /// Returns the sum of alpha over the frame, in fully opaque pixels.
+    private func renderScene(
+        mode: WeatherMode, presence: Float, device: MTLDevice, library: MTLLibrary, queue: MTLCommandQueue
+    ) throws -> Double {
+        let width = 1400, height = 800, bins = 256
+        func noise(_ value: Int) -> Float {
+            let x = sin(Float(value) * 12.9898) * 43758.547
+            return x - x.rounded(.down)
+        }
+        let count = mode == .fireflies ? 60 : 260
+        let particles = (0..<count).map { i -> WeatherParticle in
+            let depth = 0.18 + noise(i * 5 + 1) * 0.82
+            return WeatherParticle(
+                position: SIMD2(noise(i * 5 + 2) * Float(width), noise(i * 5 + 3) * Float(height)), velocity: SIMD2(0, 100),
+                size: 1.6 + depth * 3.4, depth: depth, phase: noise(i * 5 + 4) * 6.28, alpha: 0.35 + depth * 0.6,
+                rotation: noise(i * 5 + 5) * 6.28, spinSpeed: 0, colorVariant: noise(i * 7 + 9), splashTimer: 0
+            )
+        }
+        let heights = (0..<bins).map { 0.45 + 0.4 * sin(Float($0) * 0.06) }
+        var windows = [ObstacleRect(bounds: SIMD4(380, 260, 620, 300), kind: 0, weight: 1)]
+        let caps: [Float] = [0.7]
+        var uniforms = WeatherUniforms(
+            viewportSize: SIMD2(Float(width), Float(height)), mousePosition: .zero, prevMousePosition: .zero, mouseVelocity: .zero,
+            deltaTime: 1.0 / 30, time: 12, windStrength: 0, cursorRadius: 0, cursorEnabled: 0, backingScale: 2,
+            lightningFlash: 0, accumulationEnabled: 1, eyeComfort: 0, readingFocusStrength: 0, motionScale: 1,
+            contrastSoftness: 0, santaActive: 0, santaCenterX: 0, santaDirection: 1, windowTopsEnabled: 1,
+            debrisCount: 0, particleCount: UInt32(count), weatherMode: mode.shaderIndex, obstacleCount: 1,
+            heightmapBins: UInt32(bins), presence: presence
+        )
+
+        let descriptor = MTLTextureDescriptor.texture2DDescriptor(
+            pixelFormat: .bgra8Unorm_srgb, width: width, height: height, mipmapped: false)
+        descriptor.usage = [.renderTarget, .shaderRead]
+        descriptor.storageMode = .managed
+        let texture = try XCTUnwrap(device.makeTexture(descriptor: descriptor))
+        let pass = MTLRenderPassDescriptor()
+        pass.colorAttachments[0].texture = texture
+        pass.colorAttachments[0].loadAction = .clear
+        pass.colorAttachments[0].storeAction = .store
+        pass.colorAttachments[0].clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 0)
+
+        func pipeline(_ vertex: String, _ fragment: String) throws -> MTLRenderPipelineState {
+            let state = MTLRenderPipelineDescriptor()
+            state.vertexFunction = try XCTUnwrap(library.makeFunction(name: vertex))
+            state.fragmentFunction = try XCTUnwrap(library.makeFunction(name: fragment))
+            let color = try XCTUnwrap(state.colorAttachments[0])
+            color.pixelFormat = .bgra8Unorm_srgb
+            color.isBlendingEnabled = true
+            color.sourceRGBBlendFactor = .one
+            color.destinationRGBBlendFactor = .oneMinusSourceAlpha
+            color.sourceAlphaBlendFactor = .one
+            color.destinationAlphaBlendFactor = .oneMinusSourceAlpha
+            return try device.makeRenderPipelineState(descriptor: state)
+        }
+
+        let particleBuffer = try XCTUnwrap(device.makeBuffer(
+            bytes: particles, length: MemoryLayout<WeatherParticle>.stride * count, options: .storageModeShared))
+        let uniformLength = MemoryLayout<WeatherUniforms>.stride
+        let command = try XCTUnwrap(queue.makeCommandBuffer())
+        let encoder = try XCTUnwrap(command.makeRenderCommandEncoder(descriptor: pass))
+        encoder.setRenderPipelineState(try pipeline("bottomDriftVertex", "bottomDriftFragment"))
+        encoder.setVertexBytes(&uniforms, length: uniformLength, index: 0)
+        encoder.setFragmentBytes(heights, length: bins * MemoryLayout<Float>.stride, index: 0)
+        encoder.setFragmentBytes(&uniforms, length: uniformLength, index: 1)
+        encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 6)
+        encoder.setRenderPipelineState(try pipeline("obstacleCapVertex", "obstacleCapFragment"))
+        encoder.setVertexBytes(&windows, length: MemoryLayout<ObstacleRect>.stride, index: 0)
+        encoder.setVertexBytes(caps, length: MemoryLayout<Float>.stride, index: 1)
+        encoder.setVertexBytes(&uniforms, length: uniformLength, index: 2)
+        encoder.setFragmentBytes(&uniforms, length: uniformLength, index: 0)
+        encoder.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4, instanceCount: 1)
+        encoder.setRenderPipelineState(try pipeline("particleVertex", "particleFragment"))
+        encoder.setVertexBuffer(particleBuffer, offset: 0, index: 0)
+        encoder.setVertexBytes(&uniforms, length: uniformLength, index: 1)
+        encoder.setVertexBytes(&windows, length: MemoryLayout<ObstacleRect>.stride, index: 2)
+        encoder.setFragmentBytes(&uniforms, length: uniformLength, index: 0)
+        encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 6, instanceCount: count)
+        encoder.endEncoding()
+        let blit = try XCTUnwrap(command.makeBlitCommandEncoder())
+        blit.synchronize(resource: texture)
+        blit.endEncoding()
+        command.commit()
+        command.waitUntilCompleted()
+        XCTAssertNil(command.error)
+
+        var pixels = [UInt8](repeating: 0, count: width * height * 4)
+        texture.getBytes(&pixels, bytesPerRow: width * 4, from: MTLRegionMake2D(0, 0, width, height), mipmapLevel: 0)
+        var alpha = 0
+        for index in stride(from: 3, to: pixels.count, by: 4) { alpha += Int(pixels[index]) }
+
+        let bitmapInfo = CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
+        let space = try XCTUnwrap(CGColorSpace(name: CGColorSpace.sRGB))
+        let provider = try XCTUnwrap(CGDataProvider(data: Data(pixels) as CFData))
+        let image = try XCTUnwrap(CGImage(
+            width: width, height: height, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: width * 4, space: space,
+            bitmapInfo: CGBitmapInfo(rawValue: bitmapInfo), provider: provider, decode: nil, shouldInterpolate: false,
+            intent: .defaultIntent))
+        let png = try XCTUnwrap(NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:]))
+        let attachment = XCTAttachment(data: png, uniformTypeIdentifier: "public.png")
+        attachment.name = "\(mode.rawValue)-presence-\(presence).png"
+        attachment.lifetime = .keepAlways
+        add(attachment)
+        return Double(alpha) / 255
     }
 
     func testFramePacerSlowsOnlyWhenNothingMoves() {

@@ -74,6 +74,7 @@ struct WeatherUniforms {
     uint heightmapBins;
     uint capStride;
     uint capWorkWidth;
+    float presence;             // 0..1 scene fade while weather arrives or leaves
 };
 
 static inline float hash11(float p) {
@@ -111,6 +112,21 @@ static inline float2 closestPointOnSegment(float2 p, float2 a, float2 b) {
     if (lenSq < 0.0001) return b;
     float t = clamp(dot(p - a, ab) / lenSq, 0.0, 1.0);
     return a + ab * t;
+}
+
+/// Each particle arrives and leaves at its own moment, so a transition reads as snow thinning out.
+static inline float particlePresence(uint id, float presence) {
+    float start = hash11(float(id) * 0.73 + 2.1) * 0.65;
+    return smoothstep(start, start + 0.35, presence);
+}
+
+/// One firefly blink cycle: quick rise, slow fade, then a dark rest. Returns 0..1.
+static inline float fireflyGlow(float time, float phase, float variant, float motionScale) {
+    float period = mix(3.2, 6.4, fract(variant * 7.13));
+    float t = fract(time / period + phase / 6.2831853);
+    float blink = smoothstep(0.0, 0.14, t) * (1.0 - smoothstep(0.26, 0.74, t));
+    // Reduce Motion turns the blink into a gentle breathing glow.
+    return mix(0.62, blink, smoothstep(0.35, 0.75, motionScale));
 }
 
 static inline float sdSegment(float2 p, float2 a, float2 b) {
@@ -348,11 +364,16 @@ kernel void updateWeather(
         // MODE_FIREFLIES
         float wanderX = sin(u.time * mix(0.42, 0.95, p.depth) + p.phase) * 30.0 * s;
         float wanderY = cos(u.time * mix(0.36, 0.85, p.depth) + p.phase * 1.37) * 22.0 * s;
-        targetVx = (wanderX + u.windStrength * 16.0 * s) * mScale;
-        targetVy = (wanderY - mix(5.0, 18.0, p.depth) * s) * mScale;
+        // Hover while lit, then dart to a new spot in the dark.
+        float pace = mix(1.9, 0.45, fireflyGlow(u.time, p.phase, p.colorVariant, mScale)) * mScale;
+        targetVx = (wanderX + u.windStrength * 16.0 * s) * pace;
+        targetVy = (wanderY - mix(5.0, 18.0, p.depth) * s) * pace;
         relaxRate = 1.6;
         p.rotation += p.spinSpeed * 0.25 * mScale * dt;
     }
+
+    // Leaving weather drops away a little faster; arriving weather settles into its normal pace.
+    if (mode != MODE_FIREFLIES) targetVy *= 1.0 + 1.2 * (1.0 - u.presence) * mScale;
 
     float relax = 1.0 - exp(-relaxRate * dt);
     p.velocity.x = mix(p.velocity.x, targetVx, relax);
@@ -812,8 +833,8 @@ vertex ParticleVertexOut particleVertex(
         float flip = 0.45 + 0.55 * abs(cos(u.time * 1.65 + p.phase));
         halfExtent = float2(max(pxSize * 2.05, 2.4), max(pxSize * 1.65 * flip, 1.8));
     } else if (mode == MODE_FIREFLIES) {
-        float pulse = 0.72 + 0.35 * sin(u.time * mix(1.5, 2.9, p.colorVariant) + p.phase);
-        halfExtent = float2(max(pxSize * 2.1 * pulse, 2.5));
+        // The quad holds the soft halo; the bright body fills only its center.
+        halfExtent = float2(max(pxSize * mix(3.6, 6.2, hash11(p.colorVariant * 91.7)), 5.0));
         angle = 0.0;
     } else {
         // Snow: slightly larger bounding quad so 6-branch dendritic crystals & organic fluff read crisply
@@ -833,7 +854,8 @@ vertex ParticleVertexOut particleVertex(
         float c = cos(angle), sn = sin(angle);
         rotated = float2(scaled.x * c - scaled.y * sn, scaled.x * sn + scaled.y * c);
     }
-    float2 worldPos = p.position + rotated;
+    float visible = particlePresence(iid, u.presence);
+    float2 worldPos = p.position + rotated * step(0.001, visible);
 
     ParticleVertexOut out;
     out.position = float4(toNDC(worldPos, u.viewportSize), 0.0, 1.0);
@@ -842,8 +864,10 @@ vertex ParticleVertexOut particleVertex(
     out.depth = p.depth;
     out.colorVariant = p.colorVariant;
     out.splashTimer = p.splashTimer;
-    out.flutterPhase = u.time * 2.2 + p.phase;
-    out.focusFade = computeReadingFocusFade(p.position, obstacles, u.obstacleCount, u.readingFocusStrength, s);
+    out.flutterPhase = (mode == MODE_FIREFLIES)
+        ? fireflyGlow(u.time, p.phase, p.colorVariant, clamp(u.motionScale, 0.25, 1.0))
+        : u.time * 2.2 + p.phase;
+    out.focusFade = visible * computeReadingFocusFade(p.position, obstacles, u.obstacleCount, u.readingFocusStrength, s);
     out.widthCoverage = widthCoverage;
     out.mode = mode;
     return out;
@@ -982,19 +1006,85 @@ fragment float4 particleFragment(
         return linearPremul(col, a);
     }
 
-    // 5. Fireflies — crisp bright core with clean tight luminous rim (zero muddy fog)
-    float pulse = 0.55 + 0.45 * sin(in.flutterPhase);
-    float core = crispStep(0.36, r);
-    float tightAura = crispStep(0.74, r) * 0.34;
-    float shape = clamp(max(core, tightAura), 0.0, 1.0) * pulse;
-    if (shape < 0.01) discard_fragment();
+    // 5. Fireflies — small hot body inside a soft halo that reaches exactly zero at the quad edge
+    float glow = in.flutterPhase;
+    float core = 1.0 - smoothstep(0.07, 0.17, r);
+    float halo = exp(-r * r * 7.0) * (1.0 - smoothstep(0.55, 1.0, r));
+    // The body stays faintly visible in the dark phase so a firefly never pops out of existence.
+    float shape = max(core * mix(0.16, 1.0, glow), halo * 0.55 * glow);
+    // One 8-bit step of dither hides banding in the faint outer halo.
+    shape += (hash11(dot(in.position.xy, float2(12.9898, 78.233))) - 0.5) / 160.0 * step(r, 0.95);
+    if (shape < 0.006) discard_fragment();
     float3 warmGold = float3(0.98, 0.88, 0.44);
     float3 softMint = float3(0.66, 0.94, 0.58);
     float3 col = mix(warmGold, softMint, smoothstep(0.68, 1.0, in.colorVariant));
-    col = mix(col, float3(1.0, 0.99, 0.92), core * 0.65);
+    col = mix(col, float3(1.0, 0.99, 0.92), core * glow * 0.8);
     col = applyComfortColor(col, u.eyeComfort, u.contrastSoftness);
-    float a = clamp(shape * mix(0.45, 0.88, in.depth) * combinedFade, 0.0, 1.0);
+    float a = clamp(shape * mix(0.55, 0.95, in.depth) * combinedFade, 0.0, 1.0);
     return linearPremul(col, a);
+}
+
+// MARK: - Fallen Petals & Leaves
+
+constant float2 LITTER_CELL = float2(8.0, 4.6); // Logical points between neighbouring petals
+
+/// Draws a pile of individual petals or leaves. `pt` is in logical points with y up from the ledge,
+/// `surface` is the pile height at the centers of the previous, current and next columns.
+/// Returns premultiplied sRGB-space color, later rows lying on top of earlier ones.
+static inline float4 litterPile(float2 pt, float3 surface, uint mode, float scale) {
+    float2 cell = floor(pt / LITTER_CELL);
+    float4 pile = float4(0.0);
+
+    for (int row = -1; row <= 1; row++) {
+        for (int column = -1; column <= 1; column++) {
+            float2 id = cell + float2(column, row);
+            if (id.y < -1.0) continue;
+            float seed = id.x * 17.31 + id.y * 59.17;
+            float r0 = hash11(seed + 0.7), r1 = hash11(seed + 11.3), r2 = hash11(seed + 23.9);
+
+            float2 center = (id + 0.5 + (float2(r0, r1) - 0.5) * float2(0.7, 0.6)) * LITTER_CELL;
+            float depth = surface[column + 1] - center.y - r2 * 2.6;
+            float grow = smoothstep(-0.5, 2.2, depth);
+            if (grow <= 0.0) continue;
+
+            float angle = (r1 - 0.5) * 2.4 + (r0 > 0.5 ? 3.14159265 : 0.0);
+            float c = cos(angle), sn = sin(angle);
+            float2 q = pt - center;
+            q = float2(q.x * c + q.y * sn, -q.x * sn + q.y * c);
+
+            float3 col;
+            float d;
+            float2 halfSize;
+            if (mode == MODE_SAKURA) {
+                halfSize = float2(5.6, 3.4) * mix(0.85, 1.12, r2) * grow;
+                float2 p = q / halfSize;
+                float notch = smoothstep(0.45, 1.0, p.x) * 0.26 * (1.0 - smoothstep(0.0, 0.34, abs(p.y)));
+                d = length(p) + notch;
+                col = mix(float3(0.97, 0.66, 0.79), float3(1.0, 0.91, 0.95), clamp(r0 * 0.6 + 0.4 * (p.x * 0.5 + 0.5), 0.0, 1.0));
+            } else {
+                halfSize = float2(6.2, 3.3) * mix(0.85, 1.15, r2) * grow;
+                float2 p = q / halfSize;
+                float profile = max(0.05, 1.0 - p.x * p.x) * (1.0 + 0.14 * sin(p.x * 8.0));
+                d = max(abs(p.y) / profile, abs(p.x));
+                float3 gold = float3(0.96, 0.74, 0.24), amber = float3(0.92, 0.46, 0.16), crimson = float3(0.76, 0.22, 0.18);
+                col = r0 < 0.5 ? mix(gold, amber, r0 * 2.0) : mix(amber, crimson, r0 * 2.0 - 1.0);
+                col *= 1.0 - 0.22 * (1.0 - smoothstep(0.04, 0.16, abs(p.y)));
+            }
+
+            // Cell-local coordinates jump between cells, so edges use a known pixel size instead of fwidth.
+            float mask = clamp((1.0 - d) * min(halfSize.x, halfSize.y) * scale + 0.5, 0.0, 1.0);
+            float rim = smoothstep(0.55, 1.0, d);
+            float buried = 1.0 - exp(-max(depth - 2.0, 0.0) / 7.0);
+            col *= (1.0 - 0.13 * rim) * (1.0 - 0.34 * buried);
+            pile = float4(col * mask, mask) + pile * (1.0 - mask);
+        }
+    }
+    return pile;
+}
+
+static inline float4 litterColor(float4 pile, float alpha, constant WeatherUniforms &u) {
+    float3 col = applyComfortColor(pile.rgb / max(pile.a, 0.001), u.eyeComfort, u.contrastSoftness);
+    return linearPremul(col, pile.a * alpha);
 }
 
 // MARK: - Render Pass 2: Bottom Screen Drifts / Petal Carpet / Rain Mist
@@ -1038,12 +1128,29 @@ fragment float4 bottomDriftFragment(
     uint b0 = uint(floor(fBin));
     uint b1 = min(b0 + 1, u.heightmapBins - 1);
     float t = fract(fBin);
-    float h = mix(smoothedBottom[b0], smoothedBottom[b1], t);
-
-    if (h < 0.008) discard_fragment();
-
     uint mode = u.weatherMode;
     float comfortAlpha = 1.0 - clamp(u.eyeComfort * 0.35 + u.contrastSoftness * 0.18, 0.0, 0.52);
+
+    if (mode == MODE_SAKURA || mode == MODE_AUTUMN) {
+        float s = max(u.backingScale, 1.0);
+        float2 pt = float2(in.uv.x * u.viewportSize.x / s, in.uv.y * 82.0);
+        // A full pile is 28 pt; leave room for one petal above it and skip the empty strip.
+        if (pt.y > 36.0) discard_fragment();
+        float3 surface;
+        for (int i = 0; i < 3; i++) {
+            float x = (floor(pt.x / LITTER_CELL.x) + float(i) - 0.5) * LITTER_CELL.x * s / max(u.viewportSize.x, 1.0);
+            float bin = clamp(x, 0.0, 0.9999) * float(u.heightmapBins - 1);
+            uint left = uint(bin);
+            surface[i] = mix(smoothedBottom[left], smoothedBottom[min(left + 1, u.heightmapBins - 1)], fract(bin)) * 28.0;
+        }
+        surface = surface * u.presence - 1.5 * (1.0 - u.presence);
+        float4 pile = litterPile(pt, surface, mode, s);
+        if (pile.a < 0.005) discard_fragment();
+        return litterColor(pile, 0.92 * comfortAlpha, u);
+    }
+
+    float h = mix(smoothedBottom[b0], smoothedBottom[b1], t) * u.presence;
+    if (h < 0.008) discard_fragment();
 
     if (mode == MODE_SNOW || mode == MODE_BLIZZARD) {
         float surface = snowSurfaceHeight(in.uv.x, h, 1.0) / 82.0;
@@ -1075,19 +1182,8 @@ fragment float4 bottomDriftFragment(
         return linearPremul(col, a);
     }
 
-    // Sakura petals or Autumn leaves carpet (crisp top edge)
-    float surface = h * 0.34;
-    float signedDist = in.uv.y - surface;
-    float mask = crispStep(0.0, signedDist);
-    if (mask < 0.005) discard_fragment();
-
-    float dapple = 0.5 + 0.5 * sin(in.uv.x * 140.0 + in.uv.y * 42.0);
-    float3 col = (mode == MODE_SAKURA)
-        ? mix(float3(0.98, 0.66, 0.80), float3(1.0, 0.90, 0.95), dapple)
-        : mix(float3(0.86, 0.36, 0.16), float3(0.98, 0.74, 0.24), dapple);
-    col = applyComfortColor(col, u.eyeComfort, u.contrastSoftness);
-    float a = mask * 0.78 * smoothstep(0.0, 0.06, h) * comfortAlpha;
-    return linearPremul(col, a);
+    discard_fragment();
+    return float4(0.0);
 }
 
 // MARK: - Render Pass 3: Obstacle Caps (Finder Folders & Window Tops)
@@ -1095,6 +1191,8 @@ fragment float4 bottomDriftFragment(
 struct ObstacleCapOut {
     float4 position [[position]];
     float2 uv;
+    float2 local;   // Logical points from the ledge's top-left corner, y up
+    float width;    // Ledge width in logical points
     float fullness;
     float kind;
     uint mode;
@@ -1114,7 +1212,7 @@ vertex ObstacleCapOut obstacleCapVertex(
     float left = smoothedCaps[row + (edge > 0 ? edge - 1 : 0)];
     float right = smoothedCaps[row + min(edge, bins - 1)];
     float capWeight = smoothstep(0.5, 0.95, clamp(obs.weight, 0.0, 1.0));
-    float capFullness = (obs.kind < 0.5 && u.windowTopsEnabled == 0) ? 0.0 : (left + right) * 0.5 * capWeight;
+    float capFullness = (obs.kind < 0.5 && u.windowTopsEnabled == 0) ? 0.0 : (left + right) * 0.5 * capWeight * u.presence;
     float2 uv = float2(float(edge) / float(bins), float(vid % 2));
     float s = max(u.backingScale, 1.0);
 
@@ -1123,9 +1221,13 @@ vertex ObstacleCapOut obstacleCapVertex(
 
     float2 pixelPos;
     pixelPos.x = obs.bounds.x + uv.x * obs.bounds.z;
-    pixelPos.y = (obs.bounds.y + 2.0 * s) - uv.y * (capH + 3.0 * s);
+    bool litter = u.weatherMode == MODE_SAKURA || u.weatherMode == MODE_AUTUMN;
+    // Petals poke out above the pile, so their quad needs headroom.
+    pixelPos.y = (obs.bounds.y + 2.0 * s) - uv.y * (capH + (litter ? 9.0 : 3.0) * s);
 
     ObstacleCapOut out;
+    out.local = float2(pixelPos.x - obs.bounds.x, obs.bounds.y - pixelPos.y) / s;
+    out.width = obs.bounds.z / s;
     out.position = float4(toNDC(pixelPos, u.viewportSize), 0.0, 1.0);
     out.uv = uv;
     out.fullness = capFullness;
@@ -1139,6 +1241,19 @@ fragment float4 obstacleCapFragment(
     constant WeatherUniforms &u [[buffer(0)]]
 ) {
     if (in.fullness < 0.02 || in.mode == MODE_FIREFLIES) discard_fragment();
+
+    if (in.mode == MODE_SAKURA || in.mode == MODE_AUTUMN) {
+        float3 surface;
+        for (int i = 0; i < 3; i++) {
+            float x = (floor(in.local.x / LITTER_CELL.x) + float(i) - 0.5) * LITTER_CELL.x / max(in.width, 1.0);
+            surface[i] = pow(max(sin(clamp(x, 0.0, 1.0) * 3.14159265), 0.0), 0.52)
+                * (in.kind > 0.5 ? 16.0 : 14.0) * min(in.fullness, 1.0);
+        }
+        float4 pile = litterPile(in.local, surface, in.mode, max(u.backingScale, 1.0));
+        if (pile.a < 0.005) discard_fragment();
+        float fade = 1.0 - clamp(u.eyeComfort * 0.35 + u.contrastSoftness * 0.18, 0.0, 0.52);
+        return litterColor(pile, 0.92 * smoothstep(0.02, 0.10, in.fullness) * fade, u);
+    }
 
     float arch = sin(clamp(in.uv.x, 0.0, 1.0) * 3.14159265);
     float dome = pow(max(arch, 0.0), 0.52);
@@ -1156,15 +1271,9 @@ fragment float4 obstacleCapFragment(
         float topRim = 1.0 - smoothstep(0.0, 0.25, max(dome - in.uv.y, 0.0));
         col = mix(float3(0.82, 0.90, 0.98), float3(1.0, 1.0, 1.0), 0.45 + 0.55 * topRim);
         baseAlpha = 0.88;
-    } else if (in.mode == MODE_RAIN || in.mode == MODE_STORM) {
+    } else {
         col = float3(0.76, 0.90, 1.0);
         baseAlpha = 0.38;
-    } else if (in.mode == MODE_SAKURA) {
-        col = mix(float3(0.99, 0.68, 0.82), float3(1.0, 0.92, 0.96), in.uv.y);
-        baseAlpha = 0.80;
-    } else {
-        col = mix(float3(0.88, 0.38, 0.16), float3(0.98, 0.74, 0.24), in.uv.y);
-        baseAlpha = 0.80;
     }
 
     col = applyComfortColor(col, u.eyeComfort, u.contrastSoftness);
@@ -1290,7 +1399,7 @@ fragment float4 debrisFragment(
 ) {
     if (in.lifeFrac <= 0.005) discard_fragment();
 
-    float comfortAlpha = 1.0 - clamp(u.eyeComfort * 0.32 + u.contrastSoftness * 0.16, 0.0, 0.48);
+    float comfortAlpha = u.presence * (1.0 - clamp(u.eyeComfort * 0.32 + u.contrastSoftness * 0.16, 0.0, 0.48));
 
     // 1. Dreamy firefly orbs drifting from crescent moon cursor
     if (in.trailStyle > 5.5) {
@@ -1542,6 +1651,7 @@ fragment float4 santaFragment(
     float4 combined = texCol + beamCol * (1.0 - texCol.a);
     combined = beaconCol + combined * (1.0 - beaconCol.a * 0.45);
 
+    combined *= u.presence;
     if (combined.a < 0.005) discard_fragment();
     return combined;
 }

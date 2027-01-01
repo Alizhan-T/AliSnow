@@ -114,6 +114,42 @@ enum ComfortPolicy {
     }
 }
 
+/// Fades the whole scene in and out so weather changes and the on/off switch never cut in a single frame.
+struct WeatherTransition: Equatable, Sendable {
+    static let enterSeconds: Float = 1.4
+    static let switchSeconds: Float = 0.5
+    static let stopSeconds: Float = 0.9
+
+    /// 0 = nothing visible, 1 = full scene.
+    private(set) var presence: Float = 0
+    private(set) var isLeaving = false
+    private var leaveSeconds: Float = WeatherTransition.stopSeconds
+
+    var isRunning: Bool { isLeaving ? presence > 0 : presence < 1 }
+
+    mutating func enter() {
+        isLeaving = false
+    }
+
+    mutating func leave(over seconds: Float) {
+        isLeaving = true
+        leaveSeconds = max(seconds, 0.01)
+    }
+
+    mutating func restart() {
+        presence = 0
+        isLeaving = false
+    }
+
+    mutating func step(deltaTime: Float) {
+        if isLeaving {
+            presence = max(0, presence - deltaTime / leaveSeconds)
+        } else {
+            presence = min(1, presence + deltaTime / Self.enterSeconds)
+        }
+    }
+}
+
 /// Picks the display frame rate. CPU cost scales with the number of frames submitted, so a display
 /// with a still pointer and still windows drops to a lower rate and returns on the next movement.
 struct FramePacer: Sendable {

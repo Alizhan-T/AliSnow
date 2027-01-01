@@ -616,7 +616,7 @@ final class SnowOverlayManager: ObservableObject {
             }
 
             let renderer = overlay.renderer
-            renderer.weatherMode = settings.weatherMode
+            renderer.requestWeatherMode(settings.weatherMode)
             renderer.cursorInteractionEnabled = settings.cursorInteraction
             renderer.windowTopsEnabled = settings.windowTopsEnabled
             renderer.accumulationEnabled = settings.accumulationEnabled
@@ -634,6 +634,8 @@ final class SnowOverlayManager: ObservableObject {
             renderer.windStrength = Float(settings.windStrength)
             renderer.adaptiveFrameRateEnabled = settings.adaptiveFrameRateEnabled
             renderer.updateTargetFPS(settings.targetFPS, autoThrottleLowPower: settings.autoThrottleLowPower)
+            // Only the user's own switch fades out. Lock, sleep and fullscreen must hide the overlay at once.
+            renderer.fadesOutWhenStopped = !settings.isActive
             renderer.isSnowing = shouldRender
 
             if OverlayActivityPolicy.shouldOrderOutImmediately(

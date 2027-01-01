@@ -106,6 +106,8 @@ struct WeatherUniforms {
     var heightmapBins: UInt32
     var capStride: UInt32 = 1
     var capWorkWidth: UInt32 = 1
+    /// 0 = scene hidden, 1 = fully present. Animated by `WeatherTransition`.
+    var presence: Float = 1
 }
 
 enum ShaderLoadSource: String, Sendable {
@@ -184,6 +186,10 @@ final class SnowRenderer: NSObject, MTKViewDelegate {
     private var activeParticleCount: Int
     private var debrisSlots = DebrisSlots(capacity: SnowRenderer.maxDebrisCount)
     private var framePacer = FramePacer()
+    private var transition = WeatherTransition()
+    private var pendingWeatherMode: WeatherMode?
+    private var isFadingOut = false
+    var fadesOutWhenStopped = false
     private var cachedPeakDrift: Float = 0
     private var lastPeakDriftCheckTime: Float = -10
     private var cachedBoundsSize: CGSize = .zero
@@ -212,7 +218,7 @@ final class SnowRenderer: NSObject, MTKViewDelegate {
     private var needsClearFrameBeforePause = false
     var onDidPauseAfterClear: (() -> Void)?
 
-    var weatherMode: WeatherMode = .snow {
+    private(set) var weatherMode: WeatherMode = .snow {
         didSet {
             if weatherMode != oldValue {
                 if !weatherMode.supportsSantaPlow {
@@ -224,21 +230,67 @@ final class SnowRenderer: NSObject, MTKViewDelegate {
         }
     }
 
+    /// Lets the current weather leave before the next one arrives. Switches at once when nothing is on screen.
+    func requestWeatherMode(_ mode: WeatherMode) {
+        guard mode != weatherMode else {
+            if pendingWeatherMode != nil {
+                pendingWeatherMode = nil
+                transition.enter()
+                recalculateActiveParticles()
+            }
+            return
+        }
+        guard isSnowing, mtkView?.isPaused == false, transition.presence > 0.02 else {
+            pendingWeatherMode = nil
+            transition.restart()
+            weatherMode = mode
+            return
+        }
+        if pendingWeatherMode == nil {
+            transition.leave(over: WeatherTransition.switchSeconds)
+        }
+        pendingWeatherMode = mode
+    }
+
+    private func finishTransitionIfNeeded() {
+        guard transition.isLeaving, transition.presence <= 0 else { return }
+        if isFadingOut {
+            isFadingOut = false
+            resetCursorState()
+        } else if let next = pendingWeatherMode {
+            pendingWeatherMode = nil
+            transition.restart()
+            weatherMode = next
+        }
+    }
+
+    private func resetCursorState() {
+        lastMousePosition = nil
+        smoothedMouseVelocity = .zero
+        snowflake.reset()
+        festiveCursor.reset()
+    }
+
     var isSnowing: Bool = true {
         didSet {
             guard isSnowing != oldValue else { return }
-            lastMousePosition = nil
-            smoothedMouseVelocity = .zero
-            snowflake.reset()
-            festiveCursor.reset()
             if isSnowing {
+                if !isFadingOut { resetCursorState() }
+                isFadingOut = false
+                transition.enter()
                 lastFrameTime = CACurrentMediaTime()
                 needsClearFrameBeforePause = false
                 mtkView?.isPaused = false
             } else if mtkView?.window?.isVisible == false {
-                needsClearFrameBeforePause = false
-                mtkView?.isPaused = true
+                cancelPendingClearAndPause()
+            } else if fadesOutWhenStopped && mtkView?.isPaused == false && transition.presence > 0 {
+                // Keep drawing until the scene has faded, then fall through to the clear frame below.
+                isFadingOut = true
+                transition.leave(over: WeatherTransition.stopSeconds)
+                needsClearFrameBeforePause = true
             } else {
+                resetCursorState()
+                transition.restart()
                 // Draw one clean transparent frame, then pause MTKView (0% CPU/GPU)
                 needsClearFrameBeforePause = true
                 mtkView?.isPaused = false
@@ -293,6 +345,8 @@ final class SnowRenderer: NSObject, MTKViewDelegate {
     }
 
     private func recalculateActiveParticles() {
+        // The next mode's intensity must not change the density of the weather that is still leaving.
+        guard pendingWeatherMode == nil else { return }
         let clamped = max(0.08, min(1.0, intensity * intensityMultiplier))
         let modeScale: Double = (weatherMode == .fireflies) ? 0.14 : 1.0
         activeParticleCount = max(40, Int(Double(maxParticleCount) * clamped * modeScale))
@@ -1159,6 +1213,9 @@ final class SnowRenderer: NSObject, MTKViewDelegate {
     }
 
     func cancelPendingClearAndPause() {
+        isFadingOut = false
+        resetCursorState()
+        transition.restart()
         needsClearFrameBeforePause = false
         mtkView?.isPaused = true
     }
@@ -1183,11 +1240,14 @@ final class SnowRenderer: NSObject, MTKViewDelegate {
         let now = CACurrentMediaTime()
         let dt = Float(min(max(now - lastFrameTime, 1.0 / 240.0), 1.0 / 20.0))
         lastFrameTime = now
+        transition.step(deltaTime: dt)
+        finishTransitionIfNeeded()
+        let drawsScene = isSnowing || isFadingOut
 
         // Keep drawable locked to native screen pixel dimensions BEFORE acquiring currentDrawable
         // so the drawable texture and viewportSize match on display resize/scale-change frames.
         let backingScaleCG = view.window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2.0
-        if isSnowing {
+        if drawsScene {
             let currentBounds = view.bounds.size
             if currentBounds.width > 1, currentBounds.height > 1,
                currentBounds != cachedBoundsSize || backingScaleCG != cachedBackingScale {
@@ -1216,7 +1276,7 @@ final class SnowRenderer: NSObject, MTKViewDelegate {
         }
 
         // If paused, render one empty clear frame and then suspend MTKView completely (0% CPU/GPU)
-        if !isSnowing {
+        if !drawsScene {
             if let renderEncoder = commandBuffer.makeRenderCommandEncoder(descriptor: renderPassDescriptor) {
                 renderEncoder.endEncoding()
             }
@@ -1289,7 +1349,7 @@ final class SnowRenderer: NSObject, MTKViewDelegate {
         framePacer.update(
             now: now,
             pointer: pointer,
-            sceneIsBusy: !obstacleInterpolator.isSettled || santaState.isActive
+            sceneIsBusy: !obstacleInterpolator.isSettled || santaState.isActive || transition.isRunning
         )
         applyFrameRate()
         stepAndUploadObstacles(deltaTime: dt)
@@ -1354,7 +1414,7 @@ final class SnowRenderer: NSObject, MTKViewDelegate {
             cursorRadius: cursorRadiusPoints * scale,
             cursorEnabled: lastMousePosition != nil ? 1.0 : 0.0,
             backingScale: scale,
-            lightningFlash: lightningFlash,
+            lightningFlash: lightningFlash * transition.presence,
             accumulationEnabled: accumulationEnabled ? 1.0 : 0.0,
             eyeComfort: eyeComfort,
             readingFocusStrength: readingFocusStrength,
@@ -1370,7 +1430,8 @@ final class SnowRenderer: NSObject, MTKViewDelegate {
             obstacleCount: UInt32(obstacleCount),
             heightmapBins: UInt32(Self.heightmapBinCount),
             capStride: UInt32(capStride),
-            capWorkWidth: UInt32(capWorkWidth)
+            capWorkWidth: UInt32(capWorkWidth),
+            presence: transition.presence
         )
 
         // 1. GPU Compute: Particle Physics + Debris Physics + Accumulation Smoothing
@@ -1495,6 +1556,7 @@ final class SnowRenderer: NSObject, MTKViewDelegate {
                     time: elapsedTime,
                     motionScale: motionScale
                 )
+                snowflakeUniforms.visibility *= transition.presence
                 renderEncoder.setRenderPipelineState(snowflakePipeline)
                 renderEncoder.setVertexBytes(&snowflakeUniforms, length: MemoryLayout<SnowflakeUniforms>.stride, index: 0)
                 renderEncoder.setFragmentBytes(&snowflakeUniforms, length: MemoryLayout<SnowflakeUniforms>.stride, index: 0)
@@ -1510,6 +1572,7 @@ final class SnowRenderer: NSObject, MTKViewDelegate {
                     time: elapsedTime,
                     weatherMode: weatherMode
                 )
+                cursorUniforms.visibility *= transition.presence
                 renderEncoder.setRenderPipelineState(festiveCursorPipeline)
                 renderEncoder.setVertexBytes(&cursorUniforms, length: MemoryLayout<FestiveCursorUniforms>.stride, index: 0)
                 renderEncoder.setFragmentTexture(cursorTex, index: 0)
